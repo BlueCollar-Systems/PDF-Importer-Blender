@@ -344,7 +344,8 @@ A summary write failure is reported once as a failed file; the next file continu
 
 | Limitation | Details |
 |-----------|---------|
-| Encrypted PDFs | Password-protected PDFs must be unlocked before import |
+| Password-locked PDFs | A PDF that needs a password to open must be saved as an unlocked copy in a PDF reader first. A PDF with only an owner (permissions) password imports normally |
+| Damaged PDFs | A damaged or cut-off PDF that PyMuPDF can repair is imported with a warning that parts of the drawing may be missing |
 | Compression filters | Decoding is delegated to PyMuPDF. Malformed or non-standard compressed object streams may fail to parse |
 | Raster-only scans | Pure raster PDFs produce no vector geometry |
 | Clipped/XObject-heavy PDFs | Complex clip stacks and deeply nested form XObjects can produce partial geometry |
@@ -367,7 +368,7 @@ absolute paths plus SHA-256 hashes of the critical engine/text modules under
 
 ## Bad-PDF open gate
 
-Blender refuses bad PDFs at open time (**fail closed**). SketchUp may fail open on rare gate errors; messages are aligned, detection parity is not.
+Blender refuses empty, non-PDF and password-locked PDFs at open time (**fail closed**). For a PDF that needs a password, the message says to open it in a PDF reader, save an unlocked copy, and import that copy. A damaged or cut-off PDF that PyMuPDF can repair is imported with a warning instead (`extra.pdf_repaired` and `extra.pdf_repair_note` in the import report, counted in `result.warnings`), because many repaired files are complete; check the result against the PDF. SketchUp may fail open on rare gate errors; messages are aligned, detection parity is not.
 
 ## License
 
