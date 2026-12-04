@@ -191,8 +191,9 @@ outside this repair's scope.
 For an upgrade on Windows, disable the add-on, save Preferences if needed,
 close all Blender windows, and reopen before choosing **Install from Disk**.
 Install before re-enabling the add-on so its loaded PDF reader cannot interrupt
-replacement of the runtime. The installed-content verifier rejects a mixture
-of old and new files.
+replacement of the runtime. The installed-content verifier detects a mixture
+of old and new files and flags it with a cold-reinstall warning in both the
+Blender UI and `import_report.json` (`extra.package_identity.status = "modified_install"`).
 
 ### Text rendering results
 
