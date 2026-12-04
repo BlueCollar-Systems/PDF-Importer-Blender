@@ -1001,9 +1001,19 @@ def write_import_report(
     # Recorded, but NOT as a terminal failure: it would otherwise stamp the
     # report result_status "incomplete" for an import that delivered every page
     # and now finishes successfully. See _terminal_import_failures.
+    package_identity = safe_runtime_package_identity()
+    if isinstance(stats, dict):
+        stats["package_identity"] = package_identity
+    modified_install = (
+        str(package_identity.get("status") or "").strip().lower() == "modified_install"
+    )
     housekeeping_warnings = {}
     if stats.get("temp_cleanup_error"):
         housekeeping_warnings["temp_cleanup"] = str(stats.get("temp_cleanup_error"))
+    if modified_install:
+        housekeeping_warnings["package_identity"] = str(
+            package_identity.get("error") or "mixed add-on files detected"
+        )
     extra = {
         "curves": int(stats.get("curves", 0) or 0),
         "meshes": int(stats.get("meshes", 0) or 0),
@@ -1035,7 +1045,7 @@ def write_import_report(
             if bool(stats.get("cancelled"))
             else ("incomplete" if terminal_failure else "success")
         ),
-        "package_identity": safe_runtime_package_identity(),
+        "package_identity": package_identity,
     }
     if stats.get("resume"):
         extra["resume"] = dict(stats.get("resume") or {})
@@ -1135,6 +1145,7 @@ def write_import_report(
             + clip_fill_warnings
             + glyph_code_warnings
             + (1 if stats.get("temp_cleanup_error") else 0)
+            + (1 if modified_install else 0)
             + sum(max(1, len(list(row.get("skipped_items") or ())))
                   for row in text_page_edge_warnings)
             + len(text_final_state_warnings)
@@ -5724,6 +5735,7 @@ def iter_import_pdf(
             total_stats["import_report_path"] = report_path
         except (OSError, RuntimeError, TypeError, ValueError, ImportError) as exc:
             total_stats["import_report_error"] = str(exc)
+            total_stats.setdefault("package_identity", safe_runtime_package_identity())
         terminal_failures = _terminal_import_failures(config, total_stats, import_cfg)
         if terminal_failures:
             raise IncompleteImportError(terminal_failures, total_stats)

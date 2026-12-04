@@ -99,7 +99,8 @@ class TestBlGuiProfessionalImport(unittest.TestCase):
 
     def test_show_advanced_gates_mode(self) -> None:
         self.assertIn("show_advanced", self.source)
-        self.assertIn("effective_mode = self.mode if self.show_advanced else \"auto\"", self.source)
+        self.assertIn('effective_mode = str(self.mode or "").strip() or "auto"', self.source)
+        self.assertNotIn('effective_mode = self.mode if self.show_advanced else "auto"', self.source)
 
     def test_draw_hides_mode_unless_advanced(self) -> None:
         self.assertIn("if self.show_advanced:", self.source)
