@@ -312,11 +312,18 @@ jobs:
         run: |
           set -euo pipefail
           ACTION="${{ needs.release.outputs.action }}"
+          VERSION="${{ needs.release.outputs.version }}"
           TAG="${{ needs.release.outputs.tag }}"
           RELEASE_TARGET="${{ needs.release.outputs.release_target }}"
           RELEASE_ID="${{ needs.release.outputs.release_id }}"
-          TITLE="v${{ needs.release.outputs.version }} — PDF Vector Importer for Blender"
+          TITLE="v${VERSION} — PDF Vector Importer for Blender"
           RELEASE_JSON="$RUNNER_TEMP/release.json"
+          NOTES_FILE="docs/release-notes/v${VERSION}.md"
+          if [ -f "$NOTES_FILE" ] && [ ! -L "$NOTES_FILE" ] && [ -s "$NOTES_FILE" ]; then
+            NOTES_ARGS=(--notes-file "$NOTES_FILE")
+          else
+            NOTES_ARGS=(--generate-notes)
+          fi
           refresh_release() {
             local attempt discovery
             for attempt in 1 2 3 4 5; do
@@ -374,7 +381,7 @@ jobs:
           fi
 
           if [ "$ACTION" != "complete_draft_release" ]; then
-            if ! gh release create "$TAG" --verify-tag --target "$RELEASE_TARGET" --title "$TITLE" --generate-notes --draft; then
+            if ! gh release create "$TAG" --verify-tag --target "$RELEASE_TARGET" --title "$TITLE" "${NOTES_ARGS[@]}" --draft; then
               refresh_release
               if jq -e ".draft == false" "$RELEASE_JSON" >/dev/null; then
                 python "$RUNNER_TEMP/release_safety.py" verify-release-assets \

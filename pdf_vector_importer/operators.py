@@ -14,6 +14,7 @@ on input type, never by quality tier.
 """
 from __future__ import annotations
 
+import json
 import os
 
 import bpy
@@ -156,6 +157,39 @@ def _poll_pdf_drop(context) -> bool:
     return area is not None and area.type in {"VIEW_3D", "OUTLINER"}
 
 
+_MODIFIED_INSTALL_WARNING = (
+    "Mixed add-on files detected (often caused by a Windows DLL lock during upgrade). "
+    "To fix cleanly: disable PDF Vector Importer in Preferences, close all Blender windows, "
+    "reopen Blender, reinstall the release ZIP (Install from Disk), then re-enable the add-on."
+)
+
+
+def _package_identity_from_result(stats: dict) -> dict:
+    if not isinstance(stats, dict):
+        return {}
+    identity = stats.get("package_identity")
+    if isinstance(identity, dict):
+        return identity
+    report_path = str(stats.get("import_report_path") or "").strip()
+    if report_path and os.path.isfile(report_path):
+        try:
+            with open(report_path, "r", encoding="utf-8") as fh:
+                report = json.load(fh)
+            extra = report.get("extra") if isinstance(report, dict) else None
+            if isinstance(extra, dict) and isinstance(extra.get("package_identity"), dict):
+                return extra["package_identity"]
+        except (OSError, ValueError, TypeError):
+            pass
+    return {}
+
+
+def _modified_install_warning(stats: dict) -> str:
+    identity = _package_identity_from_result(stats)
+    if str(identity.get("status") or "").strip().lower() == "modified_install":
+        return _MODIFIED_INSTALL_WARNING
+    return ""
+
+
 class IMPORT_OT_pdf_vector_cancel(bpy.types.Operator):
     """Request cooperative cancellation at the next object heartbeat."""
 
@@ -199,7 +233,7 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
     mode: EnumProperty(  # type: ignore[assignment]
         name="Import Strategy",
         description=(
-            "Override Auto with a fixed strategy for all pages (Advanced only). "
+            "Override Auto with a fixed strategy for all pages (Presets, scripts, or Advanced). "
             "Every strategy targets maximum fidelity (BCS-ARCH-001)."
         ),
         items=_MODE_ITEMS,
@@ -366,7 +400,9 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         # BCS-ARCH-001 Rule 5: detect_arcs / make_faces / map_dashes /
         # ignore_fill_only_shapes are no longer user-adjustable. Their
         # consolidated defaults come from pdfcadcore.ImportConfig.
-        effective_mode = self.mode if self.show_advanced else "auto"
+        # Respect explicit mode overrides from saved Operator Presets and
+        # scripted bpy.ops calls even when show_advanced (SKIP_SAVE) is False.
+        effective_mode = str(self.mode or "").strip() or "auto"
         config = {
             "mode": effective_mode,
             "pages": self.pages,
@@ -502,6 +538,9 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             self._report_pdf_repair(exc.stats)
             for line in plain_outcome_lines(exc.stats):
                 self.report({"WARNING"}, line)
+            modified_install_warning = _modified_install_warning(exc.stats)
+            if modified_install_warning:
+                self.report({"WARNING"}, modified_install_warning)
             self._remember_last_directory(context)
             return {"FINISHED"}
         if isinstance(exc, bl_import_engine.NothingToResumeError):
@@ -562,15 +601,20 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         pages = stats.get("pages_imported", 0)
         skipped_fill = stats.get("skipped_fill_only", 0)
         hidden_cube = stats.get("hidden_startup_cube", 0)
-        self.report(
-            {"INFO"},
+        report_path = str(stats.get("import_report_path") or "").strip()
+        summary_msg = (
             f"Imported {prims} primitives, {texts} text items, {images} images from {pages} page(s); "
-            f"skipped {skipped_fill} fill-only shapes; hid {hidden_cube} default cube(s)",
+            f"skipped {skipped_fill} fill-only shapes; hid {hidden_cube} default cube(s)"
         )
+        if report_path:
+            summary_msg += f"; report: {report_path}"
+        self.report({"INFO"}, summary_msg)
         self._report_pdf_repair(stats)
+        modified_install_warning = _modified_install_warning(stats)
+        if modified_install_warning:
+            self.report({"WARNING"}, modified_install_warning)
         failed_text = int(stats.get("text_delivery_failed_items", 0) or 0)
         fallback_text = int(stats.get("text_delivery_fallback_items", 0) or 0)
-        report_path = str(stats.get("import_report_path") or "")
         round_stroke_warning = str(stats.get("round_stroke_warning") or "").strip()
         if round_stroke_warning:
             self.report({"WARNING"}, round_stroke_warning)
@@ -656,11 +700,9 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
     def draw(self, context):
         layout = self.layout
 
-        layout.label(
-            text="Professional import — maximum fidelity; Auto picks "
-            "vector, raster, or hybrid per page.",
-            icon="INFO",
-        )
+        intro = layout.column(align=True)
+        intro.label(text="Professional import — maximum fidelity.", icon="INFO")
+        intro.label(text="Auto picks vector, raster, or hybrid per page.")
         layout.separator()
 
         # Page selection
@@ -676,6 +718,8 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             col.prop(self, "line_z_offset_mm")
             col.prop(self, "text_z_offset_mm")
             col.prop(self, "image_z_offset_mm")
+        elif str(getattr(self, "mode", "auto") or "auto").strip() != "auto":
+            adv.prop(self, "mode")
 
         # Individual options (BCS-ARCH-001 Rule 5 — Text + Import Text;
         # strategy override is Advanced-only. Other quality dials are baked in.)
