@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from pdf_vector_importer.pdfcadcore.primitives import NormalizedText, PageData
-from pdf_vector_importer.pdfcadcore.resolved_scale import resolve_page_scale
+from pdf_vector_importer.pdfcadcore.resolved_scale import (
+    _without_temporal_context,
+    resolve_page_scale,
+)
 
 
 def _page(*values: str) -> PageData:
@@ -120,3 +125,16 @@ def test_mixed_fraction_and_engineering_scales_remain_valid() -> None:
 
     assert mixed.factor == pytest.approx(8.0)
     assert eng.factor == pytest.approx(120.0)
+
+
+def test_spacing_regex_stays_linear_on_long_letter_runs_and_preserves_word_x_scales() -> None:
+    for payload in ("1 " + "A" * 5000, "1 " + "X" * 5000, "1 " + "A." * 2500):
+        t0 = time.monotonic()
+        cleaned = _without_temporal_context(payload)
+        elapsed = time.monotonic() - t0
+        assert cleaned == payload
+        assert elapsed < 0.5, f"spacing regex took {elapsed:.3f}s on {len(payload)} chars"
+
+    assert resolve_page_scale(_page('2 BOX 3/4" = 1\'-0"')).factor == pytest.approx(16.0)
+    assert resolve_page_scale(_page('TYP 2 APPROX 1/4" = 1\'-0"')).factor == pytest.approx(48.0)
+    assert resolve_page_scale(_page('DETAIL 2 MAX 1" = 1\'-0"')).factor == pytest.approx(12.0)
