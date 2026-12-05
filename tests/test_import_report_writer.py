@@ -181,6 +181,33 @@ class TestImportReportWriter(unittest.TestCase):
             self.assertIn("2 raster/image placements", summary)
             self.assertNotIn("3D text", summary)
 
+    def test_masked_image_display_step_down_is_a_reported_warning(self) -> None:
+        row = {
+            "page": 3, "xref": 42, "mask_xref": 43, "delivered": "source_image_placement",
+            "reason": "display_plane_not_created", "detail": "", "partial_objects_removed": 0,
+        }
+        with tempfile.TemporaryDirectory(prefix="bl_import_report_") as tmp:
+            report_path = Path(tmp) / "import_report.json"
+            with patch("pdf_vector_importer.bl_import_engine._pymupdf_version", return_value=""):
+                write_import_report(
+                    str(Path(tmp) / "sample.pdf"),
+                    {"import_text": False},
+                    {"pages_imported": 1, "images": 1, "verified_image_display_warnings": [row]},
+                    output_path=str(report_path),
+                )
+                write_import_report(
+                    str(Path(tmp) / "sample.pdf"),
+                    {"import_text": False},
+                    {"pages_imported": 1, "images": 1},
+                    output_path=str(Path(tmp) / "clean.json"),
+                )
+            data = json.loads(report_path.read_text(encoding="utf-8"))
+            clean = json.loads((Path(tmp) / "clean.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["extra"]["verified_image_display_warnings"], [row])
+            self.assertEqual(data["result"]["warnings"], clean["result"]["warnings"] + 1)
+            self.assertIn("could not be shown above the drawing on page 3", data["extra"]["human_summary"])
+            self.assertEqual(clean["extra"]["verified_image_display_warnings"], [])
+
     def test_verified_text_delivery_satisfies_import_contract_gate(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bl_import_report_") as tmp:
             report_path = Path(tmp) / "import_report.json"

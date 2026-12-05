@@ -17,7 +17,7 @@ from .image_paint_order import (
     _intersects, _contains, _clip_quad, _neutral,
 )
 from .nontext_composite import _source_group_declarations
-from .pdf_paint_proof import _RECT, _rgb
+from .pdf_paint_proof import _RECT, _rgb, parse_paint_svg
 
 def _cross(a, b, c):
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
@@ -196,7 +196,7 @@ def _svg_rects(svg, *, errors=None):
     if re.search(r"<\?xml-stylesheet(?:\s|\?>)", svg):
         return []
     try:
-        root = ET.fromstring(svg)
+        root = parse_paint_svg(svg)
     except ET.ParseError as exc:
         if errors is not None:
             errors.append(exc)

@@ -575,7 +575,7 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         """Warnings that apply to the retained sheets on either completion path."""
         notes = []
         for key in ("round_stroke_warning", "clip_fill_warning", "text_glyph_code_warning",
-                    "optional_svg_warning"):
+                    "optional_svg_warning", "masked_image_display_warning"):
             note = str(stats.get(key) or "").strip()
             if note:
                 notes.append(note)

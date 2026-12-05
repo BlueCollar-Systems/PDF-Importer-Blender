@@ -1016,6 +1016,15 @@ def write_import_report(
         if isinstance(row, dict)
     ]
     optional_svg_note = declined_svg_warning(optional_svg_declines)
+    from .masked_image_display import masked_image_display_warning
+
+    # A masked image whose verified display plane could not be added stepped
+    # down to its source image placement (one warning per image).
+    image_display_warnings = [
+        dict(row) for row in list(stats.get("verified_image_display_warnings") or [])
+        if isinstance(row, dict)
+    ]
+    image_display_note = masked_image_display_warning(image_display_warnings)
     housekeeping_warnings = {}
     if stats.get("temp_cleanup_error"):
         housekeeping_warnings["temp_cleanup"] = str(stats.get("temp_cleanup_error"))
@@ -1034,6 +1043,8 @@ def write_import_report(
         "source_capsule_footprints": stats.get("source_capsule_footprints", []),
         "source_round_stroke_footprints": stats.get("source_round_stroke_footprints", []),
         "opaque_image_paint_order": stats.get("opaque_image_paint_order", []),
+        "verified_opaque_image_displays": stats.get("verified_opaque_image_displays", []),
+        "verified_image_display_warnings": image_display_warnings,
         "image_soft_mask_alignments": stats.get("image_soft_mask_alignments", []),
         "opaque_fill_depth_order": stats.get("opaque_fill_depth_order", []),
         "opaque_rectangle_paint_order": stats.get("opaque_rectangle_paint_order", []),
@@ -1155,6 +1166,7 @@ def write_import_report(
             + clip_fill_warnings
             + glyph_code_warnings
             + len(declined_svg_pages(optional_svg_declines))
+            + len(image_display_warnings)
             + (1 if stats.get("temp_cleanup_error") else 0)
             + (1 if modified_install else 0)
             + sum(max(1, len(list(row.get("skipped_items") or ())))
@@ -1178,6 +1190,10 @@ def write_import_report(
         summary = str(report.extra.get("human_summary") or "").strip()
         if note and note not in summary:
             report.extra["human_summary"] = f"{summary} {note}".strip()
+    if image_display_note:
+        summary = str(report.extra.get("human_summary") or "").strip()
+        if image_display_note not in summary:
+            report.extra["human_summary"] = f"{summary} {image_display_note}".strip()
     if optional_svg_note:
         summary = str(report.extra.get("human_summary") or "").strip()
         if optional_svg_note not in summary:
@@ -2301,6 +2317,7 @@ def _extract_image_placements(doc, page, page_num: int, import_cfg, image_dir: s
                     "xref": xref,
                     "page_number": page_num,
                     "source_kind": "xobject",
+                    "source_soft_mask_xref": smask,
                     **({"soft_mask_alignment": soft_mask_alignment} if soft_mask_alignment else {}),
                 }
             )
@@ -5515,6 +5532,21 @@ def iter_import_pdf(
                 )
                 _add_phase_ms('capsule_geometry_and_pixels_ms', t_capsule_display)
 
+            if page_visual_style == "source" and native_image_placements:
+                from .masked_image_display import add_masked_image_displays
+
+                display_warnings = []
+                records = add_masked_image_displays(
+                    page, native_image_placements, page_col, image_dir, fitz,
+                    _create_image_plane, image_cache, source_sha256,
+                    warnings=display_warnings,
+                )
+                total_stats.setdefault("verified_opaque_image_displays", []).extend(records)
+                if display_warnings:
+                    total_stats.setdefault("verified_image_display_warnings", []).extend(
+                        display_warnings
+                    )
+
             from .page_background import add_page_background
 
             t_background = time.perf_counter()
@@ -5753,6 +5785,11 @@ def iter_import_pdf(
 
         total_stats["optional_svg_warning"] = declined_svg_warning(
             total_stats.get("optional_svg_checks_declined", ())
+        )
+        from .masked_image_display import masked_image_display_warning
+
+        total_stats["masked_image_display_warning"] = masked_image_display_warning(
+            total_stats.get("verified_image_display_warnings", ())
         )
         try:
             report_path = write_import_report(

@@ -201,7 +201,7 @@ def bind_nonzero_windings(page_data, svg, *, progress_callback=None, **limits):
     """
     from .bl_round_strokes import _PaintBoundsIndex
     from .image_paint_order import _matrix, _neutral, _ulp32
-    from .pdf_paint_proof import _rgb
+    from .pdf_paint_proof import _rgb, parse_paint_svg
     from .triangle_paint_order import _straight_path, _transformed_point_proof
 
     if not isinstance(svg, str) or len(svg) > 8*1024*1024 or "<!" in svg or "<?xml-stylesheet" in svg:
@@ -209,7 +209,7 @@ def bind_nonzero_windings(page_data, svg, *, progress_callback=None, **limits):
     parse_budget = _TopologyBudget(progress_callback, **limits)
     parse_budget.charge("work")
     try:
-        root = ET.fromstring(svg)
+        root = parse_paint_svg(svg)
     except ET.ParseError:
         return {}
     nodes = list(root.iter())

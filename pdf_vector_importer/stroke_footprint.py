@@ -10,6 +10,8 @@ import math
 import re
 import xml.etree.ElementTree as ET
 
+from .pdf_paint_proof import parse_paint_svg
+
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _LINE = re.compile(r"\s*M\s*(" + _NUMBER + r")[ ,]+(" + _NUMBER
                    + r")\s*([LHV]?)\s*(" + _NUMBER + r")(?:[ ,]+(" + _NUMBER + r"))?\s*")
@@ -135,7 +137,7 @@ def bind_similarity_strokes(proofs, rows, svg, *, allow_long=False):
     its endpoints, color, width and cap; never infer a missing transform.
     """
     try:
-        root = ET.fromstring(svg)
+        root = parse_paint_svg(svg)
     except (ET.ParseError, TypeError):
         return {}
     parents = {child: parent for parent in root.iter() for child in parent}
