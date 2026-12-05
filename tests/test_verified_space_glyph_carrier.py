@@ -94,3 +94,71 @@ def test_visible_original_or_usable_space_cannot_qualify_as_empty(inferred_space
     char = replace(inferred_space.source_char_layout[0], source_font_program_sha256=original_sha)
     item = replace(inferred_space, font_asset=asset, source_char_layout=[char])
     assert proof_function()(item) is None
+
+
+def _cmapless_space_program(visible):
+    from fontTools.ttLib import TTFont
+    font = TTFont(BytesIO(_space_program(visible)))
+    del font["cmap"]
+    stream = BytesIO()
+    font.save(stream)
+    font.close()
+    return stream.getvalue()
+
+
+def test_cmapless_source_font_accepts_verified_observed_empty_space_glyph(inferred_space):
+    original = _cmapless_space_program(False)
+    usable = _space_program(False)
+    original_sha = sha256(original).hexdigest()
+    asset = replace(
+        inferred_space.font_asset,
+        source_format="ttf",
+        source_bytes=original,
+        source_sha256=original_sha,
+        usable_bytes=usable,
+        usable_sha256=sha256(usable).hexdigest(),
+        observed_source_space_glyph_id=1,
+    )
+    char = replace(inferred_space.source_char_layout[0], source_font_program_sha256=original_sha)
+    item = replace(inferred_space, font_asset=asset, source_char_layout=[char])
+    proof = proof_function()(item)
+    assert proof is not None
+    assert proof["source_space_no_ink_verified"] is True
+    assert proof["space_glyph_id"] == 1
+
+
+@pytest.mark.parametrize("bad_gid", [None, True, 0, 2, -1])
+def test_cmapless_source_font_rejects_unverified_or_mismatched_observed_space_gid(inferred_space, bad_gid):
+    original = _cmapless_space_program(False)
+    usable = _space_program(False)
+    original_sha = sha256(original).hexdigest()
+    asset = replace(
+        inferred_space.font_asset,
+        source_format="ttf",
+        source_bytes=original,
+        source_sha256=original_sha,
+        usable_bytes=usable,
+        usable_sha256=sha256(usable).hexdigest(),
+        observed_source_space_glyph_id=bad_gid,
+    )
+    char = replace(inferred_space.source_char_layout[0], source_font_program_sha256=original_sha)
+    item = replace(inferred_space, font_asset=asset, source_char_layout=[char])
+    assert proof_function()(item) is None
+
+
+def test_cmapless_source_font_rejects_visible_observed_space_glyph(inferred_space):
+    original = _cmapless_space_program(True)
+    usable = _space_program(False)
+    original_sha = sha256(original).hexdigest()
+    asset = replace(
+        inferred_space.font_asset,
+        source_format="ttf",
+        source_bytes=original,
+        source_sha256=original_sha,
+        usable_bytes=usable,
+        usable_sha256=sha256(usable).hexdigest(),
+        observed_source_space_glyph_id=1,
+    )
+    char = replace(inferred_space.source_char_layout[0], source_font_program_sha256=original_sha)
+    item = replace(inferred_space, font_asset=asset, source_char_layout=[char])
+    assert proof_function()(item) is None
