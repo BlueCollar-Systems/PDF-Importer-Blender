@@ -439,7 +439,10 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
                 pct_i = 0
             tip = " - Esc to cancel" if getattr(self, "_modal_import", False) else ""
             _set_status(f"PDF Import {pct_i}% - {message}{tip}")
-            if not getattr(self, "_modal_import", False):
+            # No window to redraw in background mode; Blender 3.1 crashes
+            # (access violation) on DRAW_WIN_SWAP there, past any except.
+            background = bool(getattr(getattr(bpy, "app", None), "background", False))
+            if not getattr(self, "_modal_import", False) and not background:
                 try:
                     bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=1)
                 except Exception:
