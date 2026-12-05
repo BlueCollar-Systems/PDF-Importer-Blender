@@ -535,6 +535,7 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             from .import_outcome import plain_outcome_lines
 
             self._release_import(context)
+            self._report_pdf_repair(exc.stats)
             for line in plain_outcome_lines(exc.stats):
                 self.report({"WARNING"}, line)
             modified_install_warning = _modified_install_warning(exc.stats)
@@ -559,6 +560,12 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         else:
             self.report({"ERROR"}, f"PDF import failed: {exc}")
         return {"CANCELLED"}
+
+    def _report_pdf_repair(self, stats):
+        """A damaged PDF MuPDF had to repair: imported, but parts may be missing."""
+        warning = str((stats or {}).get("pdf_repair_warning") or "").strip()
+        if warning:
+            self.report({"WARNING"}, warning)
 
     def _report_result(self, context, stats):
 
@@ -602,6 +609,7 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         if report_path:
             summary_msg += f"; report: {report_path}"
         self.report({"INFO"}, summary_msg)
+        self._report_pdf_repair(stats)
         modified_install_warning = _modified_install_warning(stats)
         if modified_install_warning:
             self.report({"WARNING"}, modified_install_warning)

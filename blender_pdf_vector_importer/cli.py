@@ -65,10 +65,15 @@ def main() -> int:
         print(cli_error("file_not_found", path=str(pdf_path)), file=sys.stderr)
         return 1
 
-    from pdf_vector_importer.pdfcadcore.fitz_loader import PdfOpenError, safe_open
+    from pdf_vector_importer.pdfcadcore.fitz_loader import (
+        PdfOpenError,
+        damaged_pdf_warning,
+        safe_open,
+    )
 
     try:
         doc = safe_open(str(pdf_path))
+        pdf_repair_warning = damaged_pdf_warning(doc)
         doc.close()
     except PdfOpenError as exc:
         from pdf_vector_importer.pdfcadcore.cli_error_copy import cli_error
@@ -121,6 +126,9 @@ def main() -> int:
         summary["import_report_path"] = str(report_path)
 
     print(json.dumps(summary, indent=2))
+    # Imported, but part of the drawing may be missing: say so on stderr.
+    if pdf_repair_warning:
+        print(pdf_repair_warning, file=sys.stderr)
 
     if args.json:
         out_path = Path(args.json).expanduser().resolve()

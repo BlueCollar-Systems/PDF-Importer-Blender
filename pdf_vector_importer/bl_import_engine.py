@@ -4487,9 +4487,12 @@ def iter_import_pdf(
         # 5. Open PDF
         t_phase = time.perf_counter()
         _progress(0.05, "Opening PDF...")
-        from .pdfcadcore.fitz_loader import safe_open
+        from .pdfcadcore.fitz_loader import damaged_pdf_warning, safe_open
 
         doc = safe_open(filepath)
+        # A damaged PDF MuPDF repaired while opening is imported, but part of
+        # the drawing may be missing: the operator says so when the import ends.
+        pdf_repair_warning = damaged_pdf_warning(doc)
         total_pages = doc.page_count
 
         # 6. Determine pages to import
@@ -4637,6 +4640,7 @@ def iter_import_pdf(
             if prior_delivery:
                 import_cfg._text_delivery_records = prior_delivery
         total_stats["audit_mode"] = bool(audit)
+        total_stats["pdf_repair_warning"] = pdf_repair_warning
         raster_pages_imported = int(
             total_stats.get("raster_pages_imported", 0) or 0
         )
