@@ -18,6 +18,41 @@ _MAX_PIXELS = 1_000_000
 _MAX_PAGE_PIXELS = 2_000_000
 
 
+def _warn(warnings, placement, reason, error=None):
+    """Step-down row: the source image placement stays; only its verified display is missing."""
+    if warnings is None:
+        return
+    detail = ""
+    if error is not None:
+        try:
+            detail = f"{type(error).__name__}: {error}"
+        except Exception:
+            detail = type(error).__name__
+    warnings.append({
+        "page": placement.get("page_number"),
+        "xref": placement.get("xref"),
+        "mask_xref": placement.get("source_soft_mask_xref"),
+        "delivered": "source_image_placement",
+        "reason": reason,
+        "detail": detail,
+    })
+
+
+def masked_image_display_warning(rows):
+    """One plain sentence for the operator and the report; '' when none."""
+    pages = sorted({row.get("page") for row in rows or ()
+                    if isinstance(row, dict) and type(row.get("page")) is int and row.get("page") > 0})
+    if not pages:
+        return ""
+    named = ", ".join(str(page) for page in pages[:10])
+    if len(pages) > 10:
+        named += f" and {len(pages) - 10} more"
+    plural = len(pages) != 1
+    return (f"A masked image such as a review stamp could not be shown above the drawing on "
+            f"page{'s' if plural else ''} {named}. The source image was still imported, but "
+            "drawing lines may cover it.")
+
+
 def _filtered_device(api, target, selected):
     """Replay selected non-text paint with the page's real clipping and transforms."""
     def callback(name):
@@ -116,13 +151,48 @@ def _matching_pixels(isolated, final):
     return output.tobytes(), len(output) - output.count(0)
 
 
-def render_masked_image_displays(page, placements, image_dir, fitz):
-    """Yield a certified display layer only for one-to-one source placements."""
+def _verified_display(page, fitz, placement, image, selected, log, image_dir):
+    """Render one candidate; None when its paint replay cannot be verified."""
+    width, height = image["width"], image["height"]
+    isolated = _render(page, fitz, image, selected, log)
+    if isolated is None:
+        return None
+    final = _render(page, fitz, image, None, log)
+    pixels, count = _matching_pixels(isolated.samples, final.samples)
+    if not count:
+        # Later paint covers every pixel; the PDF itself shows none of it.
+        return ()
+    pix = fitz.Pixmap(fitz.csRGB, width, height, pixels, True)
+    encoded = pix.tobytes("png")
+    digest = hashlib.sha256(encoded).hexdigest()
+    path = Path(image_dir) / f"verified_opaque_{digest}.png"
+    path.write_bytes(encoded)
+    return ({**placement, "path": str(path), "source_kind": "verified_opaque_display",
+             "source_content_sha256": digest, "source_image_count": 0},
+            {"page": placement["page_number"], "xref": placement["xref"],
+             "mask_xref": placement["source_soft_mask_xref"],
+             "source_paint_indices": list(selected), "verified_opaque_pixels": count,
+             "size": [width, height], "png_sha256": digest})
+
+
+def render_masked_image_displays(page, placements, image_dir, fitz, warnings=None):
+    """Yield a certified display layer only for one-to-one source placements.
+
+    A masked image that paints over earlier drawing content but cannot be
+    proven (renderer error, unverifiable paint replay, size limit) yields no
+    layer and, when ``warnings`` is a list, one step-down row. Its source
+    image placement is never changed here.
+    """
     masked = [placement for placement in placements if placement.get("source_soft_mask_xref")]
     if not masked or page.rotation:
         return
-    inventory = page.get_image_info(xrefs=True)
-    log = page.get_bboxlog()
+    try:
+        inventory = page.get_image_info(xrefs=True)
+        log = page.get_bboxlog()
+    except Exception as error:  # MuPDF errors do not all derive from RuntimeError.
+        for placement in masked:
+            _warn(warnings, placement, "renderer_inventory_failed", error)
+        return
     remaining = _MAX_PAGE_PIXELS
     for placement in masked:
         xref = placement["xref"]
@@ -132,53 +202,90 @@ def render_masked_image_displays(page, placements, image_dir, fitz):
         image, = matches
         a, b, c, d, _, _ = image["transform"]
         width, height = image["width"], image["height"]
-        if b != 0 or c != 0 or a <= 0 or d <= 0 or not (0 < width * height <= min(remaining, _MAX_PIXELS)):
+        if b != 0 or c != 0 or a <= 0 or d <= 0 or not 0 < width * height:
             continue
         if not _contains(tuple(page.rect), image["bbox"]):
             continue
         selected = _owned_paint(log, inventory, image)
         if not selected:
             continue
+        if width * height > min(remaining, _MAX_PIXELS):
+            _warn(warnings, placement, "image_too_large_to_verify")
+            continue
         remaining -= width * height
-        isolated = _render(page, fitz, image, selected, log)
-        if isolated is None:
+        try:
+            result = _verified_display(page, fitz, placement, image, selected, log, image_dir)
+        except Exception as error:  # One unprovable image never costs the page.
+            _warn(warnings, placement, "proof_error", error)
             continue
-        final = _render(page, fitz, image, None, log)
-        pixels, count = _matching_pixels(isolated.samples, final.samples)
-        if not count:
+        if result is None:
+            _warn(warnings, placement, "paint_replay_not_verified")
             continue
-        pix = fitz.Pixmap(fitz.csRGB, width, height, pixels, True)
-        encoded = pix.tobytes("png")
-        digest = hashlib.sha256(encoded).hexdigest()
-        path = Path(image_dir) / f"verified_opaque_{digest}.png"
-        path.write_bytes(encoded)
-        yield ({**placement, "path": str(path), "source_kind": "verified_opaque_display",
-                "source_content_sha256": digest, "source_image_count": 0},
-               {"page": placement["page_number"], "xref": xref, "mask_xref": placement["source_soft_mask_xref"],
-                "source_paint_indices": list(selected), "verified_opaque_pixels": count,
-                "size": [width, height], "png_sha256": digest})
+        if result:
+            yield result
 
 
-def add_masked_image_displays(page, native_images, collection, image_dir, fitz, create_plane, cache, source_sha256):
+def _remove_partial_planes(bpy, known):
+    """Remove objects created since ``known``; terminal when removal is unverified."""
+    leftovers = [obj for obj in bpy.data.objects if obj not in known]
+    errors = []
+    for obj in leftovers:
+        try:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        except Exception as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    remaining = [obj for obj in bpy.data.objects if obj not in known]
+    if remaining:
+        raise RuntimeError(
+            "A failed verified image display plane could not be removed: "
+            f"{len(remaining)} object(s) remain; {errors!r}"
+        )
+    return len(leftovers)
+
+
+def add_masked_image_displays(page, native_images, collection, image_dir, fitz, create_plane, cache,
+                              source_sha256, warnings=None):
+    """Add verified display planes; a plane that cannot be built steps down to a warning row.
+
+    The source image placement is left exactly as delivered. A partial plane
+    is removed and its removal verified; only unverifiable cleanup is terminal.
+    """
     placements = [p for _, p in native_images if p.get("source_soft_mask_xref")]
     if not placements:
         return []
     import bpy
     from mathutils import Vector
 
+    if warnings is None:
+        warnings = []
     records = []
-    for display, record in render_masked_image_displays(page, placements, image_dir, fitz):
-        bpy.context.view_layer.update()
-        top = max((max((obj.matrix_world @ Vector(p)).z for p in obj.bound_box)
-                   for obj in collection.all_objects
-                   if obj.type in {"FONT", "CURVE", "MESH"} and not obj.hide_render), default=0)
-        obj = create_plane(display, collection, z_offset_m=top + .00005, image_cache=cache)
-        if obj is None:
-            raise RuntimeError("Verified opaque display texture could not be packed")
-        obj.name = f"PDF Verified Image Paint {record['page']}-{record['xref']}"
-        obj["pdf_display_aid"] = "verified_opaque_image_paint"
-        obj["pdf_source_paint_indices"] = record["source_paint_indices"]
-        obj["pdf_verified_opaque_pixels"] = record["verified_opaque_pixels"]
-        obj["pdf_source_document_sha256"] = source_sha256
-        records.append({**record, "source_pdf_sha256": source_sha256, "object": obj.name})
+    known = None
+    for display, record in render_masked_image_displays(page, placements, image_dir, fitz, warnings):
+        if known is None:
+            known = set(bpy.data.objects)
+        obj = None
+        try:
+            bpy.context.view_layer.update()
+            top = max((max((item.matrix_world @ Vector(p)).z for p in item.bound_box)
+                       for item in collection.all_objects
+                       if item.type in {"FONT", "CURVE", "MESH"} and not item.hide_render), default=0)
+            obj = create_plane(display, collection, z_offset_m=top + .00005, image_cache=cache)
+            if obj is None:
+                reason, error = "display_plane_not_created", None
+            else:
+                obj.name = f"PDF Verified Image Paint {record['page']}-{record['xref']}"
+                obj["pdf_display_aid"] = "verified_opaque_image_paint"
+                obj["pdf_source_paint_indices"] = record["source_paint_indices"]
+                obj["pdf_verified_opaque_pixels"] = record["verified_opaque_pixels"]
+                obj["pdf_source_document_sha256"] = source_sha256
+                reason = None
+        except Exception as caught:  # One failing display aid never costs the page.
+            reason, error = "display_plane_failed", caught
+        if reason is None:
+            known.add(obj)
+            records.append({**record, "source_pdf_sha256": source_sha256, "object": obj.name})
+            continue
+        removed = _remove_partial_planes(bpy, known)
+        _warn(warnings, display, reason, error)
+        warnings[-1]["partial_objects_removed"] = removed
     return records
