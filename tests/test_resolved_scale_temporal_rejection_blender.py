@@ -72,3 +72,42 @@ def test_same_text_item_date_does_not_hide_valid_architectural_scale() -> None:
     assert resolved.factor == pytest.approx(48.0)
     assert resolved.source == "titleblock"
     assert resolved.notation == '5/27/2016 SCALE: 1/4" = 1\'-0"'
+
+
+@pytest.mark.parametrize(
+    "spacing_note",
+    (
+        "10@11=9'-2",
+        "12@11=11'-0",
+        "11@11=10'-1",
+        "8@4=2'-8",
+        "3@4=1'-0",
+        '10 @ 11" = 9\'-2"',
+        '10 SP @ 4" = 3\'-4"',
+        '10 TREADS @ 11" = 9\'-2"',
+        '6X11=5\'-6"',
+        '6 x 11" = 5\'-6"',
+        "11 = 9'-2",
+    ),
+)
+def test_spacing_and_repeat_count_notes_are_not_scale_evidence(spacing_note: str) -> None:
+    resolved = resolve_page_scale(_page(spacing_note))
+
+    assert resolved.factor == pytest.approx(1.0)
+    assert resolved.source == "default"
+    assert resolved.confidence == pytest.approx(0.0)
+
+
+def test_spacing_note_on_same_line_does_not_hide_valid_scale() -> None:
+    resolved = resolve_page_scale(_page('10@11=9\'-2 SCALE: 1/4" = 1\'-0"'))
+
+    assert resolved.factor == pytest.approx(48.0)
+    assert resolved.source == "titleblock"
+
+
+def test_mixed_fraction_and_engineering_scales_remain_valid() -> None:
+    mixed = resolve_page_scale(_page('1-1/2" = 1\'-0"'))
+    eng = resolve_page_scale(_page('1" = 10\''))
+
+    assert mixed.factor == pytest.approx(8.0)
+    assert eng.factor == pytest.approx(120.0)
