@@ -2667,7 +2667,7 @@ def _source_space_no_ink_proof(text_item):
             original = _cff_to_otf(original, asset.base_font_name)
         with TTFont(BytesIO(original), lazy=False, recalcTimestamp=False) as source_font, \
                 TTFont(BytesIO(font_bytes), lazy=False, recalcTimestamp=False) as font:
-            name = (font.getBestCmap() or {}).get(32)
+            name = (font.getBestCmap() or {}).get(32) if "cmap" in font else None
             if not name:
                 return None
             glyphs = font.getGlyphSet()
@@ -2676,6 +2676,9 @@ def _source_space_no_ink_proof(text_item):
             if pen.bounds is not None:
                 return None
             glyph_id = font.getGlyphID(name)
+            source_order = source_font.getGlyphOrder()
+            source_cmap = (source_font.getBestCmap() or {}) if "cmap" in source_font else {}
+            observed_space_gid = getattr(asset, "observed_source_space_glyph_id", None)
             for char in layout:
                 if (char.text != " " or char.source_font_binding_verified is not True
                         or char.source_font_program_sha256 != source_sha):
@@ -2685,11 +2688,17 @@ def _source_space_no_ink_proof(text_item):
                     if (char.source_synthetic_spacing is not True or type(flags) is not int
                             or not flags & 4):
                         return None
-                    original_name = (source_font.getBestCmap() or {}).get(32)
+                    original_name = source_cmap.get(32)
+                    if not original_name:
+                        if (type(observed_space_gid) is not int
+                                or observed_space_gid != glyph_id
+                                or not 0 <= observed_space_gid < len(source_order)):
+                            return None
+                        original_name = source_order[observed_space_gid]
                 elif type(char.glyph_id) is not int or char.glyph_id != glyph_id:
                     return None
                 else:
-                    original_name = source_font.getGlyphOrder()[char.glyph_id]
+                    original_name = source_order[char.glyph_id]
                 if not original_name:
                     return None
                 originals = source_font.getGlyphSet()
