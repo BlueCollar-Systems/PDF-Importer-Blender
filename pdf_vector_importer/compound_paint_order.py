@@ -130,7 +130,10 @@ def _svg_covered_clips(svg):
     """Bind live neutral rectangle paints to a complete single polygon clip."""
     if re.search(r'<\?xml-stylesheet(?:\s|\?>)', svg):
         return []
-    root = ET.fromstring(svg)
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return []
     nodes = list(root.iter())
     identified = [n for n in nodes if n.get('id')]
     ids = {n.get('id'): n for n in identified}

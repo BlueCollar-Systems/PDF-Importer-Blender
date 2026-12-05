@@ -151,7 +151,10 @@ def _clip_quad(node, inherited):
 
 def _svg_images(svg, fitz):
     """Painted, opaque image occurrences with proven full-quad clipping."""
-    root = ET.fromstring(svg)
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return []
     if not _neutral(root, {"version", "width", "height", "viewBox", "opacity"}):
         return []
     ids = {}

@@ -195,7 +195,10 @@ def _svg_rects(svg):
     # external/document CSS must not silently override these paint attributes.
     if re.search(r"<\?xml-stylesheet(?:\s|\?>)", svg):
         return []
-    root = ET.fromstring(svg)
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return []
     if root.tag.rsplit("}", 1)[-1] != "svg" or not _neutral(
         root, {"version", "width", "height", "viewBox", "opacity"}
     ):
