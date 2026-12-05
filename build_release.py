@@ -202,8 +202,7 @@ def main() -> int:
 
     for meta in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         meta_path = ROOT / meta
-        if meta_path.exists():
-            release_files.append((meta, meta_path.read_bytes()))
+        release_files.append((f"{PKG.name}/{meta}", meta_path.read_bytes()))
 
     from pdf_vector_importer.build_identity import create_release_identity
 

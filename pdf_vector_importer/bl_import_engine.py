@@ -5723,10 +5723,7 @@ def iter_import_pdf(
         total_stats["round_stroke_warning"] = round_stroke_warning(
             total_stats.get("source_round_stroke_footprints", ())
         )
-        total_stats["text_glyph_code_warning"] = summarize_glyph_code_block(
-            _glyph_code_delivery(total_stats),
-            "See text_glyph_codes in the import report.",
-        )
+        total_stats["text_glyph_code_warning"] = summarize_glyph_code_block(_glyph_code_delivery(total_stats))
         try:
             report_path = write_import_report(
                 filepath,

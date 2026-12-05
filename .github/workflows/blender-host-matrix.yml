@@ -18,6 +18,7 @@ on:
       - "scripts/_headless_import_test.py"
       - "scripts/make_ci_fixture.py"
       - "scripts/smoke_registered_properties.py"
+      - "scripts/smoke_default_operator.py"
       - "build_release.py"
       - ".github/workflows/blender-host-matrix.yml"
 
@@ -149,6 +150,14 @@ jobs:
           python scripts/make_ci_fixture.py "$CI_FIXTURES/ci.pdf"
           python scripts/make_ci_fixture.py "$CI_FIXTURES/ci_edge_far.pdf" --variant edge-far
           python scripts/make_ci_fixture.py "$CI_FIXTURES/ci_cid_cff.pdf" --variant cid-cff
+
+      - name: Import with the installed operator and factory defaults
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        env:
+          BC_PDF_AUDIT: "0"
+        run: |
+          TEST_PDF="$CI_FIXTURES/ci.pdf" "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
+            --python scripts/smoke_default_operator.py 2>&1 | tee "$CI_OUT/default_operator.log"
 
       - name: Import both sheets as Text
         if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}

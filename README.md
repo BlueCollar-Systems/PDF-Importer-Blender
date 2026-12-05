@@ -28,7 +28,7 @@ Powered by the pdfcadcore shared extraction library and PyMuPDF.
 - **Line Width Mapping** -- PDF stroke widths mapped to curve bevel depth
 - **Dash Pattern Preservation** -- Retain PDF dash styling information
 
-## Candidate update (v1.0.112)
+## Changes in v1.0.112
 
 Dense drawings with rounded strokes could show thousands of dashed Blender relationship guides across the sheet. The importer now keeps each verified rounded footprint visible while retaining its redundant source centerline as a hidden editable helper. Both objects, their geometry, materials and parent links remain available; the drawing uses native editable curves. Your viewport overlay settings stay unchanged.
 
@@ -36,7 +36,7 @@ Only source-bound, fully verified replacements qualify. Changed native widths, e
 
 
 
-## Dated validation update — October 18, 2026
+## Desktop validation for v1.0.112
 
 The local v1.0.112 r18 package README and delivery addendum retain their
 build-time dense-GUI pending state and the earlier 5.2 owner failure on a
@@ -56,10 +56,10 @@ The older five-host v1.0.109 matrix is not transferred to v1.0.112. No whole-pag
 pixel parity, every-mode coverage or non-Windows runtime support is established.
 
 New imports receive r18's persisted helper-visibility repair. Older saved
-models keep their existing flags. Local r18 is 1.0.112; GitHub Latest remains
-1.0.111. No release or ZIP archive bytes were changed by this dated note.
+models keep their existing flags. The Windows add-on was published on
+October 23, 2026. [Download v1.0.112](https://github.com/BlueCollar-Systems/PDF-Importer-Blender/releases/tag/v1.0.112).
 
-## Previous candidate (v1.0.111)
+## Previous release (v1.0.111)
 
 PDF Type0 fonts labeled `cid` can contain ordinary name-keyed CFF programs. When the original bytes prove that structure, the importer uses its existing validated font conversion and original character-to-glyph map to retain editable text. Actual CID-keyed, malformed or ambiguous programs remain rejected. Original PDF inventory labels and exact program hashes are retained separately from the canonical font format.
 
@@ -299,10 +299,9 @@ Evidence levels:
 
 "Automatic check" is the `blender-host-matrix` GitHub check: it installs the
 release ZIP into real Blender 3.1.2, 3.6.23, 4.2.23, 4.5.14 and 5.2.2 (headless)
-and imports a small made-up two-sheet PDF. The current matrix passed all five
-hosts for the v1.0.109 source on 2026-10-11 (America/Chicago), including the
-previously failing Glyphs cases. These checks do not certify every PDF or
-desktop interaction; [COMPATIBILITY.md](COMPATIBILITY.md) has the details.
+and imports a two-sheet test PDF in Text, 3D Text and Glyphs modes. All five hosts
+passed on November 30, 2026. See the [host matrix run](https://github.com/BlueCollar-Systems/PDF-Importer-Blender/actions/runs/46490656009)
+and the [desktop and headless test coverage](COMPATIBILITY.md).
 
 ## Requirements
 

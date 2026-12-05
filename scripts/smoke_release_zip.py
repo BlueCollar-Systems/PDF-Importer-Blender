@@ -18,6 +18,10 @@ except ImportError:
 
 
 REQUIRED_MEMBERS = {
+    "pdf_vector_importer/README.md",
+    "pdf_vector_importer/LICENSE",
+    "pdf_vector_importer/THIRD_PARTY_NOTICES.md",
+    "pdf_vector_importer/licenses/AGPL-3.0.txt",
     "pdf_vector_importer/__init__.py",
     # The single discriminator for the production pip gate. preferences.py
     # _is_packaged_release() keys on this file, and it controls operator
@@ -63,6 +67,9 @@ def main() -> int:
     zip_path = _resolve_zip(args.zip_path)
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
+        outside = sorted(name for name in names if not name.startswith("pdf_vector_importer/"))
+        if outside:
+            raise SystemExit("Files outside the add-on directory: " + ", ".join(outside))
         missing = sorted(REQUIRED_MEMBERS - names)
         if missing:
             raise SystemExit(

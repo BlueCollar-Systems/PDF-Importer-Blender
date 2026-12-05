@@ -204,3 +204,29 @@ def test_modal_run_says_nothing_to_resume_as_a_notice(operators_module, tmp_path
     assert removed == [timer]
     assert reports == [({"WARNING"}, notice)]
     assert operators._IMPORT_ACTIVE is False
+
+
+def test_incomplete_run_shows_all_delivery_notes_even_when_report_write_fails(monkeypatch, operators_module, tmp_path):
+    operators, engine = operators_module
+    stats = {
+        "pages_requested": 3, "pages_imported": 3,
+        "text_delivery_failed_item_ids": ["page:2:text:4"],
+        "clip_fill_warning": "1 clipped fill was left out on page 2",
+        "text_glyph_code_warning": "A word on page 3 still shows raw glyph codes.",
+        "round_stroke_warning": "1 round-ended line on page 1 needs review.",
+        "import_report_error": "disk full",
+        "import_report_path": str(tmp_path / "stale" / "D042_import_report.json"),
+    }
+
+    def incomplete(*_args, **_kwargs):
+        raise engine.IncompleteImportError(["report write failed"], stats)
+
+    monkeypatch.setattr(engine, "import_pdf", incomplete)
+    operator, reports = _operator(operators, tmp_path)
+    assert operator.execute(_context()) == {"FINISHED"}
+    messages = [message for _, message in reports]
+    for key in ("clip_fill_warning", "text_glyph_code_warning", "round_stroke_warning"):
+        assert sum(stats[key] in line for line in messages) == 1
+    assert any(level == {"ERROR"} and "disk full" in line for level, line in reports)
+    assert any("sheet 2" in line for line in messages)
+    assert not any("stale" in line or "Everything else" in line or "extra." in line for line in messages)

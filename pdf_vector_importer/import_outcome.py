@@ -113,6 +113,8 @@ def step_down_lines(stats: Dict) -> List[str]:
 
 
 def details_line(stats: Dict) -> str:
+    if (stats or {}).get("import_report_error"):
+        return ""
     report_path = str((stats or {}).get("import_report_path") or "").strip()
     folder = os.path.dirname(report_path) if report_path else ""
     return f"Details: {folder}" if folder else ""

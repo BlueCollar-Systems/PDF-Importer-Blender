@@ -119,6 +119,16 @@ def test_release_zip_is_identical_after_source_mtimes_change(
     with ZipFile(archive) as zf:
         names = zf.namelist()
         assert names == sorted(names)
+        assert all(name.startswith("pdf_vector_importer/") for name in names)
+        addons = tmp_path / "addons"
+        addons.mkdir()
+        notices = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
+        for notice in notices:
+            (addons / notice).write_bytes(b"existing installation")
+        zf.extractall(addons)
+        for notice in notices:
+            assert (addons / notice).read_bytes() == b"existing installation"
+            assert (addons / "pdf_vector_importer" / notice).read_bytes() == (root / notice).read_bytes()
         assert "pdf_vector_importer/lib/bin/pymupdf.exe" not in names
         assert "pdf_vector_importer/lib/pymupdf-1.27.2.3.dist-info/RECORD" not in names
         assert "pdf_vector_importer/lib/pymupdf-1.27.2.3.dist-info/METADATA" in names

@@ -699,6 +699,5 @@ def test_operator_emits_one_clip_fill_warning_line_per_import(
     warnings = [message for level, message in reports if level == {"WARNING"}]
     assert len(warnings) == expected
     if expected:
-        assert warnings[0].startswith(warning + ". Everything else was imported; review ")
-        assert "extra.clip_fill_delivery in D042_import_report.json" in warnings[0]
+        assert warnings == [f"{warning.rstrip('.')}. See D042_import_report.json."]
     assert not [message for level, message in reports if level == {"ERROR"}]
