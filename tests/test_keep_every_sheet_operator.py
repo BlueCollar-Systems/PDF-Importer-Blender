@@ -214,6 +214,7 @@ def test_incomplete_run_shows_all_delivery_notes_even_when_report_write_fails(mo
         "clip_fill_warning": "1 clipped fill was left out on page 2",
         "text_glyph_code_warning": "A word on page 3 still shows raw glyph codes.",
         "round_stroke_warning": "1 round-ended line on page 1 needs review.",
+        "optional_svg_warning": "Paint order was not checked on page 2 because the SVG copy of that page is not valid XML.",
         "import_report_error": "disk full",
         "import_report_path": str(tmp_path / "stale" / "D042_import_report.json"),
     }
@@ -225,7 +226,7 @@ def test_incomplete_run_shows_all_delivery_notes_even_when_report_write_fails(mo
     operator, reports = _operator(operators, tmp_path)
     assert operator.execute(_context()) == {"FINISHED"}
     messages = [message for _, message in reports]
-    for key in ("clip_fill_warning", "text_glyph_code_warning", "round_stroke_warning"):
+    for key in ("clip_fill_warning", "text_glyph_code_warning", "round_stroke_warning", "optional_svg_warning"):
         assert sum(stats[key] in line for line in messages) == 1
     assert any(level == {"ERROR"} and "disk full" in line for level, line in reports)
     assert any("sheet 2" in line for line in messages)

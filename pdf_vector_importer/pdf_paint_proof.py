@@ -88,6 +88,57 @@ def optional_page_svg(page, *, text_as_path=False):
     return svg
 
 
+UNREADABLE_SVG_REASON = "source_svg_not_well_formed_xml"
+
+
+def decline_unreadable_svg(declined, analysis, errors):
+    """Record one optional SVG check a page could not run; True means stop it.
+
+    ``errors`` is the list an SVG parser filled when MuPDF's page SVG was not
+    well-formed XML (seen on a real sheet: one text character written as the
+    disallowed reference ``&#x0014;``). The check is optional. The page, its
+    text and its geometry are still imported; only this proof is skipped, so
+    nothing on the page is reordered by it. ``declined`` collects one report
+    row per skipped check; the import engine adds the page number.
+    """
+    if not errors:
+        return False
+    if declined is not None:
+        error = errors[0]
+        declined.append({"analysis": analysis, "status": "declined",
+                         "reason": UNREADABLE_SVG_REASON,
+                         "detail": f"{type(error).__name__}: {error}"})
+    return True
+
+
+def declined_svg_pages(rows):
+    """Sorted page numbers named by optional-SVG decline rows."""
+    pages = set()
+    for row in rows or ():
+        try:
+            page = int(row.get("page"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if page > 0:
+            pages.add(page)
+    return sorted(pages)
+
+
+def declined_svg_warning(rows):
+    """One plain sentence for the operator and the report; '' when none."""
+    pages = declined_svg_pages(rows)
+    if not pages:
+        return ""
+    named = ", ".join(str(page) for page in pages[:10])
+    if len(pages) > 10:
+        named += f" and {len(pages) - 10} more"
+    plural = len(pages) != 1
+    return (f"Paint order was not checked on page{'s' if plural else ''} {named} because "
+            f"the SVG copy of {'those pages' if plural else 'that page'} is not valid XML. "
+            f"Everything on {'them' if plural else 'it'} was imported, but a shape the PDF "
+            "paints over earlier lines may not cover them in Blender.")
+
+
 def final_svg_rectangles(svg, rows):
     """Require direct-root final path pairs: no inherited clipping or groups."""
     try:

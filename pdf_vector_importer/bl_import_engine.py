@@ -1007,6 +1007,15 @@ def write_import_report(
     modified_install = (
         str(package_identity.get("status") or "").strip().lower() == "modified_install"
     )
+    from .pdf_paint_proof import declined_svg_pages, declined_svg_warning
+
+    # A skipped optional paint-order check is a warning, never a failure: the
+    # page and everything on it were delivered (one warning per page).
+    optional_svg_declines = [
+        dict(row) for row in list(stats.get("optional_svg_checks_declined") or [])
+        if isinstance(row, dict)
+    ]
+    optional_svg_note = declined_svg_warning(optional_svg_declines)
     housekeeping_warnings = {}
     if stats.get("temp_cleanup_error"):
         housekeeping_warnings["temp_cleanup"] = str(stats.get("temp_cleanup_error"))
@@ -1030,6 +1039,7 @@ def write_import_report(
         "opaque_rectangle_paint_order": stats.get("opaque_rectangle_paint_order", []),
         "terminal_triangle_paint_order": stats.get("terminal_triangle_paint_order", []),
         "compound_fill_paint_order": stats.get("compound_fill_paint_order", []),
+        "optional_svg_checks_declined": optional_svg_declines,
         "display_aids": stats.get("display_aids", []),
         "page_raster_decisions": stats.get("page_raster_decisions", []),
         "resume_stack_migration": stats.get("resume_stack_migration"),
@@ -1144,6 +1154,7 @@ def write_import_report(
             + len(geometry_delivery_issues)
             + clip_fill_warnings
             + glyph_code_warnings
+            + len(declined_svg_pages(optional_svg_declines))
             + (1 if stats.get("temp_cleanup_error") else 0)
             + (1 if modified_install else 0)
             + sum(max(1, len(list(row.get("skipped_items") or ())))
@@ -1167,6 +1178,10 @@ def write_import_report(
         summary = str(report.extra.get("human_summary") or "").strip()
         if note and note not in summary:
             report.extra["human_summary"] = f"{summary} {note}".strip()
+    if optional_svg_note:
+        summary = str(report.extra.get("human_summary") or "").strip()
+        if optional_svg_note not in summary:
+            report.extra["human_summary"] = f"{summary} {optional_svg_note}".strip()
     if raster_delivery_failures:
         diagnostics = report.extra.get("diagnostics")
         if isinstance(diagnostics, dict):
@@ -5013,6 +5028,9 @@ def iter_import_pdf(
             rectangle_order_plans = []
             triangle_order_plans = []
             compound_order_plans = []
+            # Optional SVG paint-order checks this page could not run (its SVG
+            # export is not valid XML). The page still imports; they are reported.
+            page_svg_declines = []
             if import_mode != "raster":
                 page_builder_config = dict(builder_config)
                 page_builder_config["visual_style"] = page_visual_style
@@ -5035,7 +5053,8 @@ def iter_import_pdf(
 
                 t_rectangle_plan = time.perf_counter()
                 rectangle_order_plans, unqualified_masks = bind_rectangle_plans(
-                    plan_opaque_rectangles(page, source_sha256), page_data, page.rect,
+                    plan_opaque_rectangles(page, source_sha256, declined=page_svg_declines),
+                    page_data, page.rect,
                     user_scale=import_cfg.user_scale, flip_y=import_cfg.flip_y,
                 )
                 total_stats.setdefault('opaque_rectangle_paint_order', []).extend(unqualified_masks)
@@ -5046,6 +5065,7 @@ def iter_import_pdf(
                 triangle_order_plans, unqualified_triangles = plan_terminal_triangles(
                     page, page_data, source_sha256,
                     user_scale=import_cfg.user_scale, flip_y=import_cfg.flip_y,
+                    declined=page_svg_declines,
                 )
                 total_stats.setdefault('terminal_triangle_paint_order', []).extend(unqualified_triangles)
                 _add_phase_ms('source_triangle_plan_ms', t_triangle_plan)
@@ -5056,6 +5076,7 @@ def iter_import_pdf(
                     page, page_data, source_sha256,
                     user_scale=import_cfg.user_scale, flip_y=import_cfg.flip_y,
                     later_rectangle_plans=rectangle_order_plans,
+                    declined=page_svg_declines,
                 )
                 total_stats.setdefault('compound_fill_paint_order', []).extend(unqualified_compounds)
                 _add_phase_ms('source_compound_plan_ms', t_compound_plan)
@@ -5065,7 +5086,7 @@ def iter_import_pdf(
                     t_image_plan = time.perf_counter()
                     image_order_plans = plan_opaque_images(
                         page, page_data, user_scale=import_cfg.user_scale, flip_y=import_cfg.flip_y,
-                        raster_dpi=import_cfg.raster_dpi,
+                        raster_dpi=import_cfg.raster_dpi, declined=page_svg_declines,
                     )
                     for image_plan in image_order_plans:
                         image_plan['source_pdf_sha256'] = source_sha256
@@ -5563,6 +5584,10 @@ def iter_import_pdf(
                     page_stats.get("clip_fill_build_drops"),
                 )
             _record_glyph_code_issues(total_stats, page_num, page_glyph_code_issues)
+            if page_svg_declines:
+                total_stats.setdefault("optional_svg_checks_declined", []).extend(
+                    {"page": page_num, **row} for row in page_svg_declines
+                )
             completed_pages.append(page_num)
             last_completed_resume_state = copy.deepcopy(_current_resume_state())
             _write_resume_checkpoint_guarded(
@@ -5724,6 +5749,11 @@ def iter_import_pdf(
             total_stats.get("source_round_stroke_footprints", ())
         )
         total_stats["text_glyph_code_warning"] = summarize_glyph_code_block(_glyph_code_delivery(total_stats))
+        from .pdf_paint_proof import declined_svg_warning
+
+        total_stats["optional_svg_warning"] = declined_svg_warning(
+            total_stats.get("optional_svg_checks_declined", ())
+        )
         try:
             report_path = write_import_report(
                 filepath,
