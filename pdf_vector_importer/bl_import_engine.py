@@ -1034,6 +1034,7 @@ def write_import_report(
         "source_capsule_footprints": stats.get("source_capsule_footprints", []),
         "source_round_stroke_footprints": stats.get("source_round_stroke_footprints", []),
         "opaque_image_paint_order": stats.get("opaque_image_paint_order", []),
+        "verified_opaque_image_displays": stats.get("verified_opaque_image_displays", []),
         "image_soft_mask_alignments": stats.get("image_soft_mask_alignments", []),
         "opaque_fill_depth_order": stats.get("opaque_fill_depth_order", []),
         "opaque_rectangle_paint_order": stats.get("opaque_rectangle_paint_order", []),
@@ -2301,6 +2302,7 @@ def _extract_image_placements(doc, page, page_num: int, import_cfg, image_dir: s
                     "xref": xref,
                     "page_number": page_num,
                     "source_kind": "xobject",
+                    "source_soft_mask_xref": smask,
                     **({"soft_mask_alignment": soft_mask_alignment} if soft_mask_alignment else {}),
                 }
             )
@@ -5514,6 +5516,15 @@ def iter_import_pdf(
                     pixel_count(spec['recipe']) for spec in prepared_capsules
                 )
                 _add_phase_ms('capsule_geometry_and_pixels_ms', t_capsule_display)
+
+            if page_visual_style == "source" and native_image_placements:
+                from .masked_image_display import add_masked_image_displays
+
+                records = add_masked_image_displays(
+                    page, native_image_placements, page_col, image_dir, fitz,
+                    _create_image_plane, image_cache, source_sha256,
+                )
+                total_stats.setdefault("verified_opaque_image_displays", []).extend(records)
 
             from .page_background import add_page_background
 
