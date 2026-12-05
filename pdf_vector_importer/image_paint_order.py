@@ -149,9 +149,14 @@ def _clip_quad(node, inherited):
     return tuple(_point(matrix, p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
 
 
-def _svg_images(svg, fitz):
+def _svg_images(svg, fitz, *, errors=None):
     """Painted, opaque image occurrences with proven full-quad clipping."""
-    root = ET.fromstring(svg)
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError as exc:
+        if errors is not None:
+            errors.append(exc)
+        return []
     if not _neutral(root, {"version", "width", "height", "viewBox", "opacity"}):
         return []
     ids = {}
@@ -264,7 +269,8 @@ def _text_item_for_trace(trace, items):
     return matches[0] if len(matches) == 1 else None
 
 
-def plan_opaque_images(page, page_data, *, user_scale=1.0, flip_y=True, raster_dpi=300):
+def plan_opaque_images(page, page_data, *, user_scale=1.0, flip_y=True, raster_dpi=300,
+                       declined=None):
     """Return source-only plans; native crop/ownership checks happen separately."""
     from .pdfcadcore.fitz_loader import import_fitz
 
@@ -286,12 +292,15 @@ def plan_opaque_images(page, page_data, *, user_scale=1.0, flip_y=True, raster_d
     ]
     if len(inventory) != len(image_orders):
         return []
-    from .pdf_paint_proof import optional_page_svg
+    from .pdf_paint_proof import decline_unreadable_svg, optional_page_svg
 
     svg = optional_page_svg(page, text_as_path=False)
     if svg is None:
         return []
-    svg_images = _svg_images(svg, fitz)
+    errors = []
+    svg_images = _svg_images(svg, fitz, errors=errors)
+    if decline_unreadable_svg(declined, "opaque_image_paint_order", errors):
+        return []
     if len(svg_images) != len(inventory):
         return []
     raw = {

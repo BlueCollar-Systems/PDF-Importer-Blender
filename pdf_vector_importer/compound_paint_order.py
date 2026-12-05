@@ -126,11 +126,16 @@ def _contours(items):
     return output or None
 
 
-def _svg_covered_clips(svg):
+def _svg_covered_clips(svg, *, errors=None):
     """Bind live neutral rectangle paints to a complete single polygon clip."""
     if re.search(r'<\?xml-stylesheet(?:\s|\?>)', svg):
         return []
-    root = ET.fromstring(svg)
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError as exc:
+        if errors is not None:
+            errors.append(exc)
+        return []
     nodes = list(root.iter())
     identified = [n for n in nodes if n.get('id')]
     ids = {n.get('id'): n for n in identified}
@@ -237,7 +242,7 @@ def _anchored_strokes(seq, anchor, log, raw, svg_rows, primitives, model, factor
 
 
 def plan_compound_fills(page, page_data, source_sha256, *, user_scale=1., flip_y=True,
-                        later_rectangle_plans=()):
+                        later_rectangle_plans=(), declined=None):
     """No group-name inference: source paint, clip and all contours must join."""
     from .triangle_paint_order import _svg_triangles
 
@@ -255,13 +260,16 @@ def plan_compound_fills(page, page_data, source_sha256, *, user_scale=1., flip_y
         _source_group_declarations(page)
     except ValueError:
         return [], []
-    from .pdf_paint_proof import optional_page_svg
+    from .pdf_paint_proof import decline_unreadable_svg, optional_page_svg
 
     svg = optional_page_svg(page, text_as_path=False)
     if svg is None:
         return [], []
-    svg_fills = _svg_covered_clips(svg)
-    svg_strokes = _svg_triangles(svg)
+    errors = []
+    svg_fills = _svg_covered_clips(svg, errors=errors)
+    svg_strokes = [] if errors else _svg_triangles(svg, errors=errors)
+    if decline_unreadable_svg(declined, 'compound_fill_paint_order', errors):
+        return [], []
     drawings = page.get_drawings()
     raw = {row['seqno']: row for row in drawings}
     if len(raw) != len(drawings):

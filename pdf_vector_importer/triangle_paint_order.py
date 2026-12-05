@@ -213,10 +213,15 @@ def _join_candidates(rows, box):
     return rows.candidates(box) if isinstance(rows, _JoinIndex) else rows
 
 
-def _svg_triangles(svg):
+def _svg_triangles(svg, *, errors=None):
     if re.search(r'<\?xml-stylesheet(?:\s|\?>)', svg):
         return []
-    root = ET.fromstring(svg)
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError as exc:
+        if errors is not None:
+            errors.append(exc)
+        return []
     if (root.tag.rsplit('}', 1)[-1] != 'svg'
             or not _neutral(root, {'version', 'width', 'height', 'viewBox', 'opacity'})):
         return []
@@ -527,7 +532,8 @@ def _compound_disjoint_proof(primitives, original, clips, region, model):
                           'even_odd': True} for p in primitives]}
 
 
-def plan_terminal_triangles(page, page_data, source_sha256, *, user_scale=1., flip_y=True):
+def plan_terminal_triangles(page, page_data, source_sha256, *, user_scale=1., flip_y=True,
+                            declined=None):
     """Join raw/SVG/normalized occurrences and prove complete later-paint absence."""
     if re.fullmatch('[0-9a-f]{64}', source_sha256) is None:
         raise ValueError('Invalid triangle source identity')
@@ -539,12 +545,15 @@ def plan_terminal_triangles(page, page_data, source_sha256, *, user_scale=1., fl
         _source_group_declarations(page)
     except ValueError:
         return [], []
-    from .pdf_paint_proof import optional_page_svg
+    from .pdf_paint_proof import decline_unreadable_svg, optional_page_svg
 
     svg = optional_page_svg(page, text_as_path=False)
     if svg is None:
         return [], []
-    svg_rows = _svg_triangles(svg)
+    errors = []
+    svg_rows = _svg_triangles(svg, errors=errors)
+    if decline_unreadable_svg(declined, 'terminal_triangle_paint_order', errors):
+        return [], []
     drawings = page.get_drawings()
     raw = {row['seqno']: row for row in drawings}
     if len(raw) != len(drawings) or any(type(seq) is not int or seq < 0 for seq in raw):
