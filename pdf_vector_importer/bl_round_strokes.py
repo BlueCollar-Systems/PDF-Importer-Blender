@@ -565,4 +565,4 @@ def round_stroke_warning(records):
         messages.append(f"{unqualified} round-ended line(s) need review; their original editable lines are retained.")
     if approximated:
         messages.append(f"{approximated} round-ended line(s) use editable curved approximations on this Blender version.")
-    return " ".join(messages+["See source_round_stroke_footprints in the import report."]) if messages else ""
+    return " ".join(messages)

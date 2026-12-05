@@ -259,6 +259,5 @@ def test_the_operator_tells_the_shop_user_what_the_report_says(
     warnings = [message for level, message in reports if level == {"WARNING"}]
     assert len(warnings) == expected
     if expected:
-        assert warnings[0].startswith(warning)
-        assert "extra.text_glyph_codes in D042_import_report.json" in warnings[0]
+        assert warnings == [f"{warning.rstrip('.')}. See D042_import_report.json."]
     assert not [message for level, message in reports if level == {"ERROR"}]

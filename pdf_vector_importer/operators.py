@@ -541,6 +541,7 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             modified_install_warning = _modified_install_warning(exc.stats)
             if modified_install_warning:
                 self.report({"WARNING"}, modified_install_warning)
+            self._report_delivery_notes(exc.stats)
             self._remember_last_directory(context)
             return {"FINISHED"}
         if isinstance(exc, bl_import_engine.NothingToResumeError):
@@ -567,6 +568,24 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         if warning:
             self.report({"WARNING"}, warning)
 
+    def _report_delivery_notes(self, stats, report_path=""):
+        """Warnings that apply to the retained sheets on either completion path."""
+        notes = []
+        for key in ("round_stroke_warning", "clip_fill_warning", "text_glyph_code_warning"):
+            note = str(stats.get(key) or "").strip()
+            if note:
+                notes.append(note)
+        if notes and report_path:
+            notes[-1] = f"{notes[-1].rstrip('.')}. See {report_path}."
+        for note in notes:
+            self.report({"WARNING"}, note)
+        report_error = str(stats.get("import_report_error") or "").strip()
+        if report_error:
+            self.report({"ERROR"}, f"The import report could not be saved. {report_error}")
+        cleanup_error = str(stats.get("temp_cleanup_error") or "").strip()
+        if cleanup_error:
+            self.report({"ERROR"}, f"Temporary import files could not be removed. {cleanup_error}")
+
     def _report_result(self, context, stats):
 
         if bool(stats.get("cancelled")):
@@ -580,28 +599,13 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             )
             return {"CANCELLED"}
 
-        report_error = str(stats.get("import_report_error") or "").strip()
-        if report_error:
-            self.report(
-                {"ERROR"},
-                "PDF objects were created, but the mandatory import report failed: "
-                f"{report_error}. Do not trust this import until reporting succeeds.",
-            )
-        temp_cleanup_error = str(stats.get("temp_cleanup_error") or "").strip()
-        if temp_cleanup_error:
-            self.report(
-                {"ERROR"},
-                "PDF delivery completed, but owned temporary files could not be "
-                f"cleaned: {temp_cleanup_error}. Review the import report.",
-            )
-
         prims = stats.get("primitives", 0)
         texts = stats.get("text_items", 0)
         images = stats.get("images", 0)
         pages = stats.get("pages_imported", 0)
         skipped_fill = stats.get("skipped_fill_only", 0)
         hidden_cube = stats.get("hidden_startup_cube", 0)
-        report_path = str(stats.get("import_report_path") or "").strip()
+        report_path = "" if stats.get("import_report_error") else str(stats.get("import_report_path") or "").strip()
         summary_msg = (
             f"Imported {prims} primitives, {texts} text items, {images} images from {pages} page(s); "
             f"skipped {skipped_fill} fill-only shapes; hid {hidden_cube} default cube(s)"
@@ -615,28 +619,23 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             self.report({"WARNING"}, modified_install_warning)
         failed_text = int(stats.get("text_delivery_failed_items", 0) or 0)
         fallback_text = int(stats.get("text_delivery_fallback_items", 0) or 0)
-        round_stroke_warning = str(stats.get("round_stroke_warning") or "").strip()
-        if round_stroke_warning:
-            self.report({"WARNING"}, round_stroke_warning)
+        self._report_delivery_notes(stats, report_path)
+        location = f" See {report_path}." if report_path else ""
         if failed_text > 0:
             self.report(
                 {"ERROR"},
-                f"{failed_text} text item(s) were not delivered. "
-                f"Do not trust this import until extra.text_delivery is reviewed in {report_path or 'the import report'}.",
+                f"{failed_text} text item(s) could not be brought in.{location}",
             )
         elif fallback_text > 0:
             self.report(
                 {"WARNING"},
-                f"{fallback_text} text item(s) used a proven item-specific fallback; "
-                f"requested/final types and evidence are in {report_path or 'the import report'}.",
+                f"{fallback_text} text item(s) were brought in using an alternate representation.{location}",
             )
         raster_failures = list(stats.get("raster_delivery_failures") or [])
         if raster_failures:
             self.report(
                 {"ERROR"},
-                f"{len(raster_failures)} raster delivery attempt(s) failed. "
-                f"The import is incomplete; review extra.raster_delivery_failures in "
-                f"{report_path or 'the import report'}.",
+                f"{len(raster_failures)} picture(s) could not be placed.{location}",
             )
         geometry_issues = list(stats.get("geometry_delivery_issues") or [])
         if geometry_issues:
@@ -649,29 +648,8 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             severity = {"ERROR"} if geometry_failures else {"WARNING"}
             self.report(
                 severity,
-                f"{len(geometry_issues)} geometry primitive(s) required a reported "
-                f"source-point approximation; {geometry_failures} were not delivered. "
-                f"Review extra.geometry_delivery_issues in {report_path or 'the import report'}.",
-            )
-        # One line per import, and only for fills the sheet visibly lost or had
-        # approximated; exactly resolved clip fills are counted in the report only.
-        clip_fill_warning = str(stats.get("clip_fill_warning") or "").strip()
-        if clip_fill_warning:
-            self.report(
-                {"WARNING"},
-                f"{clip_fill_warning}. Everything else was imported; review "
-                f"extra.clip_fill_delivery in {report_path or 'the import report'}.",
-            )
-        # Text a font delivered as raw glyph codes. A recovered character was
-        # matched against an installed reference face rather than read from the
-        # file, and an unproven span is still on the sheet as raw codes; the
-        # operator is the one who has to know either way.
-        glyph_code_warning = str(stats.get("text_glyph_code_warning") or "").strip()
-        if glyph_code_warning:
-            self.report(
-                {"WARNING"},
-                f"{glyph_code_warning} Review extra.text_glyph_codes in "
-                f"{report_path or 'the import report'}.",
+                f"{len(geometry_issues)} line(s) or shape(s) needed an approximation. "
+                f"{geometry_failures} could not be drawn.{location}",
             )
         # Items kept in a lesser form (a letter left untrimmed at the sheet
         # edge, a text item not re-checked after its sheet moved): the sheet is
