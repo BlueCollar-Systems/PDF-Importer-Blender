@@ -190,14 +190,16 @@ def _source_path_row(raw, order, kind):
     return None
 
 
-def _svg_rects(svg):
+def _svg_rects(svg, *, errors=None):
     # The proof understands one page viewport and unambiguous local clips;
     # external/document CSS must not silently override these paint attributes.
     if re.search(r"<\?xml-stylesheet(?:\s|\?>)", svg):
         return []
     try:
         root = ET.fromstring(svg)
-    except ET.ParseError:
+    except ET.ParseError as exc:
+        if errors is not None:
+            errors.append(exc)
         return []
     if root.tag.rsplit("}", 1)[-1] != "svg" or not _neutral(
         root, {"version", "width", "height", "viewBox", "opacity"}
@@ -310,7 +312,7 @@ def _svg_rects(svg):
     return result
 
 
-def plan_opaque_rectangles(page, source_sha256):
+def plan_opaque_rectangles(page, source_sha256, *, declined=None):
     if re.fullmatch(r"[0-9a-f]{64}", source_sha256) is None:
         raise ValueError("Invalid source rectangle identity")
     if int(page.rotation) or tuple(page.rect)[:2] != (0.0, 0.0):
@@ -319,12 +321,15 @@ def plan_opaque_rectangles(page, source_sha256):
         _source_group_declarations(page)
     except ValueError:
         return []
-    from .pdf_paint_proof import optional_page_svg
+    from .pdf_paint_proof import decline_unreadable_svg, optional_page_svg
 
     svg = optional_page_svg(page, text_as_path=False)
     if svg is None:
         return []
-    proofs = _svg_rects(svg)
+    errors = []
+    proofs = _svg_rects(svg, errors=errors)
+    if decline_unreadable_svg(declined, "opaque_rectangle_paint_order", errors):
+        return []
     drawings = page.get_drawings()
     raw = {row["seqno"]: row for row in drawings}
     log = [(kind, _box(box)) for kind, box in page.get_bboxlog()]
