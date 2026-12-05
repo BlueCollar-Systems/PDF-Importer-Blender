@@ -21,7 +21,7 @@ from .image_paint_order import (
 from .opaque_rectangle_order import _same_cycle
 from .opaque_rectangle_proof import _clip_excludes_region, _source_path_row, _segments_intersect
 from .nontext_composite import _source_group_declarations
-from .pdf_paint_proof import _rgb
+from .pdf_paint_proof import _rgb, parse_paint_svg
 
 
 def _straight_path(value):
@@ -217,7 +217,7 @@ def _svg_triangles(svg, *, errors=None):
     if re.search(r'<\?xml-stylesheet(?:\s|\?>)', svg):
         return []
     try:
-        root = ET.fromstring(svg)
+        root = parse_paint_svg(svg)
     except ET.ParseError as exc:
         if errors is not None:
             errors.append(exc)

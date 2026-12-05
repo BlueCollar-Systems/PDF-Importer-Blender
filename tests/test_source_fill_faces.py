@@ -88,20 +88,15 @@ def host():
             ),
         ),
     )
-    function = next(
-        node
-        for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body
-        if isinstance(node, ast.FunctionDef) and node.name == "_create_face_mesh"
-    )
-    polygon_area = next(
-        node
-        for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body
-        if isinstance(node, ast.FunctionDef) and node.name == "_polygon_area"
-    )
+    functions = [
+        node for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.FunctionDef) and
+        node.name in {"_polygon_area", "_build_face_mesh", "_create_face_mesh"}
+    ]
     env = {"bpy": bpy, "bmesh": NS(new=BMesh), "math": math, "MM_TO_M": 0.001}
     exec(
         compile(
-            ast.Module(body=[polygon_area, function], type_ignores=[]),
+            ast.Module(body=functions, type_ignores=[]),
             str(SOURCE),
             "exec",
         ),

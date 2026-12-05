@@ -16,7 +16,7 @@ import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .pdf_paint_proof import _RECT
+from .pdf_paint_proof import _RECT, parse_paint_svg
 
 _IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
@@ -152,7 +152,7 @@ def _clip_quad(node, inherited):
 def _svg_images(svg, fitz, *, errors=None):
     """Painted, opaque image occurrences with proven full-quad clipping."""
     try:
-        root = ET.fromstring(svg)
+        root = parse_paint_svg(svg)
     except ET.ParseError as exc:
         if errors is not None:
             errors.append(exc)

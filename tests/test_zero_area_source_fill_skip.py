@@ -125,6 +125,29 @@ def test_unrelated_source_fill_error_still_aborts_the_page(monkeypatch):
         module.build_page(_page_with_zero_area_and_real_fill(), object())
 
 
+def test_positive_area_fill_retries_with_local_vertices_and_reports_a_failed_retry(monkeypatch):
+    module = _builder()
+    start = 2**25
+    boundary = [(start, start), (start + 1, start + 1), (start + 2, start + 2.00001)]
+    assert module._polygon_area(boundary) == pytest.approx(0.000005, rel=.001)
+    origins = []
+
+    def cannot_build(*args, origin=(0.0, 0.0)):
+        origins.append(origin)
+        raise ValueError("Native source fill mesh has no positive face area")
+
+    monkeypatch.setattr(module, "_build_face_mesh", cannot_build)
+    page = _page_with_zero_area_and_real_fill()
+    stats = {}
+    result = module._try_create_source_fill_face("face", boundary, object(), object(),
+                                                  z_offset_m=0, stats=stats, page_data=page,
+                                                  prim=page.primitives[1])
+    assert result is None
+    assert origins == [(0, 0), boundary[0]]
+    issue, = stats["geometry_delivery_issues"]
+    assert (issue["status"], issue["reason"]) == ("failed", "positive_area_source_fill_missing")
+
+
 def test_near_source_colors_do_not_share_one_fill_material():
     """Colors a few thousandths apart must not collapse onto one material.
 

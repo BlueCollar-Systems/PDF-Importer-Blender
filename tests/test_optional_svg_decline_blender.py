@@ -1,12 +1,4 @@
-"""A page whose SVG export is not valid XML keeps every page and says so (B6).
-
-MuPDF can write a text character into its page SVG as a character reference
-XML forbids (seen: ``&#x0014;`` on one sheet of a real 87-page drawing set).
-The optional SVG paint-order checks then cannot read the SVG. They must skip
-that page only, report it, and never cost the page or the pages after it.
-
-Synthetic pages and fictional sheet D042 only; no private drawing required.
-"""
+"""Unrecoverable paint XML is reported and subsequent pages still import."""
 from __future__ import annotations
 
 import importlib
@@ -29,8 +21,8 @@ from pdf_vector_importer.triangle_paint_order import plan_terminal_triangles
 from test_clip_fill_degrade_blender import _FakeHost
 
 SHA = "a" * 64
-# Fictional text node with the control character MuPDF wrote on the real sheet.
-DISALLOWED = '<text x="1" y="1"><tspan>&#x0014;</tspan></text>'
+# A bad paint attribute cannot be recovered from independent text-label evidence.
+DISALLOWED = '<path d="M0 0 L1 1" fill="&#x0014;"/>'
 
 
 def _with_disallowed_reference(svg):
@@ -123,11 +115,11 @@ def test_decline_rows_and_operator_sentence_name_only_the_affected_pages():
     }]
     assert declined_svg_warning([]) == ""
     one = declined_svg_warning([{"page": 3}, {"page": 3}])
-    assert one.startswith("Paint order was not checked on page 3 because")
-    assert "Everything on it was imported" in one
+    assert one.startswith("Some paint-order checks could not run on page 3 because")
+    assert "Review overlapping shapes" in one
     many = declined_svg_warning([{"page": p} for p in (12, 2, "x", None, 0, *range(20, 31))])
-    assert many.startswith("Paint order was not checked on pages 2, 12, 20, 21,")
-    assert "and 3 more because" in many and "Everything on them was imported" in many
+    assert many.startswith("Some paint-order checks could not run on pages 2, 12, 20, 21,")
+    assert "and 3 more because" in many and "Review overlapping shapes" in many
 
 
 def _three_sheets(fitz_module) -> bytes:
@@ -194,3 +186,22 @@ def test_import_report_lists_no_declines_when_every_page_svg_is_valid(
     report = json.loads(host.report_path.read_text(encoding="utf-8"))
     assert report["extra"]["optional_svg_checks_declined"] == []
     assert report["result"]["warnings"] == 0
+
+
+def test_recoverable_renderer_text_label_keeps_all_pages_and_skips_no_paint_check(monkeypatch, tmp_path):
+    host = _FakeHost(monkeypatch, tmp_path, pdf=_three_sheets)
+    fitz_loader = importlib.import_module("pdf_vector_importer.pdfcadcore.fitz_loader")
+    page_type = fitz_loader.import_fitz().Page
+    original = page_type.get_svg_image
+
+    def svg_with_control(self, *args, **kwargs):
+        svg = original(self, *args, **kwargs)
+        if self.number == 1:
+            svg = svg.replace("</svg>", "<text><tspan>&#x0014;</tspan></text></svg>")
+        return svg
+
+    monkeypatch.setattr(page_type, "get_svg_image", svg_with_control)
+    stats = host.run(pages="1-3")
+    assert stats["pages_imported"] == len(host.batched_strokes) == 3
+    assert not stats.get("optional_svg_checks_declined")
+    assert not stats["optional_svg_warning"]

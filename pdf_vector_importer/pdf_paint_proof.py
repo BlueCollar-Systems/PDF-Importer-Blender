@@ -8,6 +8,57 @@ import xml.etree.ElementTree as ET
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _RECT = re.compile(r"\s*M\s*(" + _NUMBER + r")[ ,]+(" + _NUMBER + r")\s*H\s*(" + _NUMBER
                    + r")\s*V\s*(" + _NUMBER + r")\s*H\s*(" + _NUMBER + r")\s*Z\s*")
+_CONTROL_REF = re.compile(r"&#(?:x(0*[0-9a-fA-F]{1,2})|(0*[0-9]{1,2}));")
+_SVG_NS = "{http://www.w3.org/2000/svg}"
+
+
+def parse_paint_svg(svg):
+    """Read renderer paint structure even when a text label names a forbidden control.
+
+    MuPDF can emit a numeric reference to a PDF control character inside a text
+    label. Only paint proofs may ignore that label. A bad reference in geometry,
+    a clip, a style or any other attribute still makes the proof unavailable.
+    """
+    try:
+        return ET.fromstring(svg)
+    except ET.ParseError as original_error:
+        if "<!DOCTYPE" in svg or "<!ENTITY" in svg:
+            raise
+        from uuid import uuid4
+
+        marker = "__invalid_svg_text_" + uuid4().hex + "__"
+
+        def mark_control(match):
+            digits = (match[1] or match[2]).lstrip("0") or "0"
+            value = int(digits, 16 if match[1] else 10)
+            return marker if value < 32 and value not in (9, 10, 13) else match[0]
+
+        marked = _CONTROL_REF.sub(mark_control, svg)
+        expected = marked.count(marker)
+        if not expected:
+            raise
+        root = ET.fromstring(marked)
+        found = 0
+        for element in root.iter():
+            if element.tag in {_SVG_NS + "text", _SVG_NS + "tspan"}:
+                # Element text and direct child tails belong to this text run.
+                value = element.text or ""
+                found += value.count(marker)
+                if marker in value:
+                    element.text = value.replace(marker, "\ufffd")
+                for child in element:
+                    value = child.tail or ""
+                    found += value.count(marker)
+                    if marker in value:
+                        child.tail = value.replace(marker, "\ufffd")
+            if element.tag == _SVG_NS + "use":
+                value = element.get("data-text", "")
+                found += value.count(marker)
+                if marker in value:
+                    element.set("data-text", value.replace(marker, "\ufffd"))
+        if found != expected:
+            raise original_error
+        return root
 
 
 def _rgb(value):
@@ -133,16 +184,15 @@ def declined_svg_warning(rows):
     if len(pages) > 10:
         named += f" and {len(pages) - 10} more"
     plural = len(pages) != 1
-    return (f"Paint order was not checked on page{'s' if plural else ''} {named} because "
+    return (f"Some paint-order checks could not run on page{'s' if plural else ''} {named} because "
             f"the SVG copy of {'those pages' if plural else 'that page'} is not valid XML. "
-            f"Everything on {'them' if plural else 'it'} was imported, but a shape the PDF "
-            "paints over earlier lines may not cover them in Blender.")
+            "Review overlapping shapes where a later paint should cover earlier lines.")
 
 
 def final_svg_rectangles(svg, rows):
     """Require direct-root final path pairs: no inherited clipping or groups."""
     try:
-        root = ET.fromstring(svg)
+        root = parse_paint_svg(svg)
     except ET.ParseError:
         return False
     if any(key in root.attrib for key in ("clip-path", "mask", "filter", "opacity", "transform")):

@@ -742,13 +742,16 @@ def _is_skippable_source_fill_error(error: BaseException) -> bool:
     return isinstance(error, ValueError) and str(error) in _SKIPPABLE_SOURCE_FILL_ERRORS
 
 
-def _record_skipped_source_fill(stats: dict, page_data: PageData, prim: Primitive, error: BaseException) -> None:
+def _record_skipped_source_fill(stats: dict, page_data: PageData, prim: Primitive, error: BaseException,
+                                points) -> None:
     """Non-fatal diagnostic: one source fill had no deliverable face area."""
     detail = type(error).__name__
     try:
         detail = f"{type(error).__name__}: {error}"
     except Exception:
         pass
+    finite_boundary = all(len(p) == 2 and all(math.isfinite(v) for v in p) for p in points)
+    contains_area = finite_boundary and _polygon_area(points) > 0.0
     stats.setdefault("geometry_delivery_issues", []).append(
         {
             "page": int(page_data.page_number),
@@ -756,9 +759,9 @@ def _record_skipped_source_fill(stats: dict, page_data: PageData, prim: Primitiv
             "requested_type": "source_fill",
             "source_primitive_type": str(prim.type or ""),
             "delivered_type": None,
-            "status": "skipped",
-            "reason": "zero_area_or_degenerate_source_fill",
-            "verification": "no_positive_face_area",
+            "status": "failed" if contains_area else "skipped",
+            "reason": "positive_area_source_fill_missing" if contains_area else "zero_area_or_degenerate_source_fill",
+            "verification": "native_face_has_no_area" if contains_area else "no_positive_face_area",
             "detail": detail,
         }
     )
@@ -789,11 +792,28 @@ def _create_face_mesh(
     if not math.isfinite(planar_area) or planar_area <= 0.0:
         raise ValueError("Native source fill has no positive face area")
 
+    try:
+        return _build_face_mesh(name, boundary, collection, material, z_offset_m)
+    except ValueError as error:
+        if tuple(boundary[0]) == (0.0, 0.0) or str(error) not in {
+            "Native source fill has no positive face area",
+            "Native source fill mesh has no positive face area",
+        }:
+            raise
+        # A thin triangle far from the page origin can collapse when absolute
+        # coordinates round to Blender's float32 mesh vertices. Store offsets
+        # from its first vertex and place the object at that same model point.
+        return _build_face_mesh(name, boundary, collection, material, z_offset_m, origin=boundary[0])
+
+
+def _build_face_mesh(name, boundary, collection, material, z_offset_m, origin=(0.0, 0.0)):
     mesh = obj = bm = None
     try:
         mesh = bpy.data.meshes.new(name=name)
         bm = bmesh.new()
-        verts = [bm.verts.new((x * MM_TO_M, y * MM_TO_M, z_offset_m)) for x, y in boundary]
+        ox, oy = origin
+        verts = [bm.verts.new(((x - ox) * MM_TO_M, (y - oy) * MM_TO_M, z_offset_m))
+                 for x, y in boundary]
         bm.verts.ensure_lookup_table()
         face = bm.faces.new(verts)
         area = float(face.calc_area())
@@ -808,6 +828,9 @@ def _create_face_mesh(
             raise ValueError("Native source fill mesh has no positive face area")
         mesh.materials.append(material)
         obj = bpy.data.objects.new(name, mesh)
+        if ox or oy:
+            obj.location.x = ox * MM_TO_M
+            obj.location.y = oy * MM_TO_M
         collection.objects.link(obj)
         return obj
     except Exception:
@@ -842,18 +865,18 @@ def _try_create_source_fill_face(
     except ValueError as error:
         if not _is_skippable_source_fill_error(error):
             raise
-        _record_skipped_source_fill(stats, page_data, prim, error)
+        _record_skipped_source_fill(stats, page_data, prim, error, points)
         return None
 
 
 def _polygon_area(points: list) -> float:
     if len(points) < 3:
         return 0.0
-    area = 0.0
-    for i, (x0, y0) in enumerate(points):
-        x1, y1 = points[(i + 1) % len(points)]
-        area += (x0 * y1) - (x1 * y0)
-    return abs(area) * 0.5
+    ox, oy = points[0]
+    return abs(math.fsum(
+        (x0 - ox) * (y1 - oy) - (x1 - ox) * (y0 - oy)
+        for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1], strict=True)
+    )) * 0.5
 
 
 def _dedupe_closed_points(points: list) -> list:
