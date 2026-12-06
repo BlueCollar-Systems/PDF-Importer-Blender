@@ -824,3 +824,21 @@ def test_new_checkpoint_does_not_need_legacy_migration(monkeypatch, tmp_path):
     _, _, checkpoints = _import_stack(monkeypatch, tmp_path, [LANDSCAPE, PORTRAIT], "spread",
         resume=(1, {"next_stack_offset_m": -height * 1.2, "stacked_page_height_m": height}))
     assert "resume_stack_migration" not in checkpoints[-1]["aggregate_stats"]
+
+def test_native_checkpoint_preserves_source_sheet_for_report_text(monkeypatch, tmp_path):
+    import pymupdf
+
+    def add_source_text(_engine, _root, _config):
+        with pymupdf.open(tmp_path / "input.pdf") as doc:
+            for n, page in enumerate(doc, 1):
+                page.insert_text((30, 40), f"source sheet {n}")
+            doc.saveIncr()
+
+    _engine, _objects, checkpoints = _import_stack(
+        monkeypatch, tmp_path, [LANDSCAPE, PORTRAIT], "spread",
+        real_pdf=True, before_import=add_source_text,
+    )
+    assert checkpoints[-1]["aggregate_stats"]["parts_bootstrap_text_items"] == [
+        {"page": 1, "text": "source sheet 1"},
+        {"page": 2, "text": "source sheet 2"},
+    ]

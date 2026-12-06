@@ -9,7 +9,6 @@ optional recognition, and Blender geometry/text building.
 from __future__ import annotations
 
 import base64
-import copy
 from contextlib import contextmanager
 import hashlib
 import json
@@ -1045,6 +1044,7 @@ def write_import_report(
         "opaque_image_paint_order": stats.get("opaque_image_paint_order", []),
         "verified_opaque_image_displays": stats.get("verified_opaque_image_displays", []),
         "verified_image_display_warnings": image_display_warnings,
+        "sheet_scenes": stats.get("sheet_scenes", {}),
         "image_soft_mask_alignments": stats.get("image_soft_mask_alignments", []),
         "opaque_fill_depth_order": stats.get("opaque_fill_depth_order", []),
         "opaque_rectangle_paint_order": stats.get("opaque_rectangle_paint_order", []),
@@ -1308,11 +1308,11 @@ def write_import_report(
         "note": "BOM row extraction from drawing text" if bootstrap_rows else "no BOM rows detected",
     }
 
-    report.write_json(path)
+    from .resume_snapshot import write_import_report_json
+
+    write_import_report_json(report, path)
     try:
-        import_build_stamp["report_sha256"] = hashlib.sha256(
-            Path(path).read_bytes()
-        ).hexdigest()
+        import_build_stamp["report_sha256"] = _sha256_path(path)
         write_parts_bootstrap_sidecar(
             bootstrap_path,
             filepath,
@@ -4462,6 +4462,7 @@ def iter_import_pdf(
     image_dir = ""
     image_dir_owned = False
     image_cache = _ImportImageCache()
+    sheet_workspace = None
     from . import audit_mode
 
     # Heavy self-proofs run only in audit mode (config, BC_PDF_AUDIT, or the
@@ -4555,6 +4556,7 @@ def iter_import_pdf(
             resume_config_sha256,
             resume_content_sha256,
         )
+        from .resume_snapshot import ResumeSnapshot
 
         source_sha256 = _sha256_path(filepath)
         config_sha256 = resume_config_sha256(config)
@@ -4608,6 +4610,10 @@ def iter_import_pdf(
             root_col = bpy.data.collections.new(f"PDF Import - {basename}")
             bpy.context.scene.collection.children.link(root_col)
             collections_created = 1  # root collection
+        from .sheet_workspace import SheetWorkspace, use_sheet_scenes
+
+        sheet_workspace = (SheetWorkspace(bpy, root_col, source_sha256)
+                           if use_sheet_scenes(config, len(requested_page_indices)) else None)
         text_delivery_enabled = (
             bool(import_cfg.import_text)
             and str(import_cfg.text_mode or "3d_text").strip().lower() != "none"
@@ -4677,7 +4683,6 @@ def iter_import_pdf(
             total_stats.get("raster_pages_imported", 0) or 0
         )
         total_page_count = max(1, len(requested_page_indices))
-        model3d_all_text = []
 
         def _page_progress(page_offset: int, stage: float) -> float:
             stage_clamped = max(0.0, min(1.0, float(stage)))
@@ -4727,8 +4732,6 @@ def iter_import_pdf(
             ]
             aggregate_stats = {}
             for key, value in total_stats.items():
-                if key == "parts_bootstrap_text_items":
-                    continue
                 try:
                     json.dumps(value, allow_nan=False)
                 except (TypeError, ValueError):
@@ -4833,7 +4836,7 @@ def iter_import_pdf(
                 _add_phase_ms('source_extraction_ms', t_extract)
                 yield 0, page_idx, page_num, page, page_data
 
-        last_completed_resume_state = copy.deepcopy(_current_resume_state())
+        last_completed_resume = ResumeSnapshot(_current_resume_state()).packed
         for i, _page_idx, page_num, page, page_data in _iter_pages_for_import():
             if _progress(
                 _page_progress(i, 0.05),
@@ -4886,8 +4889,13 @@ def iter_import_pdf(
                 len(str(getattr(item, "text", "") or ""))
                 for item in (page_data.text_items or [])
             )
-            total_stats["parts_bootstrap_text_items"].extend(page_data.text_items or [])
-            model3d_all_text.extend(page_data.text_items or [])
+            # The BOM and 3D intent reports use only the source text and sheet.
+            # Keeping the extracted spans here would retain every completed
+            # page's font programs, paint evidence and individual glyph layouts.
+            total_stats["parts_bootstrap_text_items"].extend(
+                {"text": item.text, "page": page_num}
+                for item in (page_data.text_items or ())
+            )
             complexity = estimate_import_complexity(
                 page_count=len(requested_page_indices),
                 primitive_count=int(total_stats.get("primitives", 0) or 0)
@@ -5620,11 +5628,14 @@ def iter_import_pdf(
                 total_stats.setdefault("optional_svg_checks_declined", []).extend(
                     {"page": page_num, **row} for row in page_svg_declines
                 )
+            if sheet_workspace is not None:
+                scene_name = sheet_workspace.complete_page(page_col, page_num)
+                total_stats.setdefault("sheet_scenes", {})[str(page_num)] = scene_name
             completed_pages.append(page_num)
-            last_completed_resume_state = copy.deepcopy(_current_resume_state())
-            _write_resume_checkpoint_guarded(
-                checkpoint_path, last_completed_resume_state, total_stats
-            )
+            checkpoint = ResumeSnapshot(_current_resume_state())
+            last_completed_resume = checkpoint.packed
+            _write_resume_checkpoint_guarded(checkpoint_path, checkpoint, total_stats)
+            del checkpoint
             _progress(
                 _page_progress(i, 1.0),
                 f"Finished page {page_num}/{len(page_indices)} "
@@ -5649,7 +5660,7 @@ def iter_import_pdf(
             # telemetry may already be in total_stats. Resume only verified
             # completed-page evidence; otherwise its text spans are counted a
             # second time and an exact resumed delivery falsely fails its gate.
-            resume_state = copy.deepcopy(last_completed_resume_state)
+            resume_state = ResumeSnapshot.restore(last_completed_resume)
             resume_state["aggregate_stats"]["cancelled"] = True
             total_stats["resume"] = resume_state
             total_stats["resume_checkpoint_path"] = checkpoint_path
@@ -5680,7 +5691,10 @@ def iter_import_pdf(
         try:
             from .pdfcadcore.model3d_intent import analyze_model3d_intent
 
-            model3d_intent = analyze_model3d_intent(model3d_all_text, host_supports_3d=True).to_dict()
+            model3d_intent = analyze_model3d_intent(
+                (row["text"] for row in total_stats["parts_bootstrap_text_items"]),
+                host_supports_3d=True,
+            ).to_dict()
         except (ImportError, RuntimeError, TypeError, ValueError, AttributeError):
             model3d_intent = {
                 "feasible": False,
@@ -5712,6 +5726,8 @@ def iter_import_pdf(
         except Exception:
             pass
 
+        focus_collection = sheet_workspace.expose_first_page() if sheet_workspace is not None else root_col
+
         # Merge extended stats into return dict
         total_stats["pages"] = len(requested_page_indices)
         total_stats["pages_requested"] = len(requested_page_numbers)
@@ -5728,7 +5744,7 @@ def iter_import_pdf(
                     auto_focus_view
                     and not bool(getattr(getattr(bpy, "app", None), "background", False))
                     and _focus_view_on_import(
-                        root_col,
+                        focus_collection,
                         keep_selected=keep_selection_after_focus,
                         prefer_material_preview=(
                             (visual_style != "source" and (
@@ -5744,6 +5760,8 @@ def iter_import_pdf(
             )
         except Exception:
             total_stats["focused"] = 0
+        if sheet_workspace is not None and auto_focus_view:
+            sheet_workspace.open_first_scene()
         phase_timings_ms["finalize_ms"] = (time.perf_counter() - t_phase) * 1000.0
         phase_timings_ms["total_ms"] = elapsed * 1000.0
         total_stats["elapsed"] = elapsed
@@ -5810,6 +5828,8 @@ def iter_import_pdf(
         return total_stats
 
     finally:
+        if sheet_workspace is not None:
+            sheet_workspace.expose_first_page()
         audit_mode.deactivate(audit_token)
         image_cache.release()
         if doc is not None and not bool(getattr(doc, "is_closed", False)):

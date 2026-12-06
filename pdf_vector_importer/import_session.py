@@ -207,13 +207,10 @@ def build_resume_state(
 
 
 def write_resume_checkpoint(path: str | Path, state: Dict[str, Any]) -> None:
-    from .pdfcadcore.atomic_io import atomic_write_text
+    from .resume_snapshot import ResumeSnapshot
 
-    target = Path(path)
-    atomic_write_text(
-        str(target),
-        json.dumps(state, indent=2, sort_keys=True, allow_nan=False) + "\n",
-    )
+    snapshot = state if isinstance(state, ResumeSnapshot) else ResumeSnapshot(state)
+    snapshot.publish(path)
 
 
 def load_resume_checkpoint(
