@@ -47,8 +47,9 @@ from pdfcadcore import primitive_extractor  # noqa: E402
 # October 11: main's verified character-program glyph id and synthetic-spacing
 # fields are kept beside those filters. Fraction predicates, scale, and
 # source-character proofs are unchanged.
+# Rotated neighboring dimensions must retain separate integer and fraction runs.
 REVIEWED_COMBINED_SUCCESSOR_SHA256 = (
-    "4c6ce01b197cedff5a42b3905a6da01322651e3f1af8538d419df4dbd2bcbed5"
+    "29f2af899ec5d028a03ec7d50004c80e033607ebe2600d9030c40de246f6f8ca"
 )
 
 

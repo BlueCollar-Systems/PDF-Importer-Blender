@@ -332,6 +332,17 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         default=True,
     )
 
+    page_workspace: EnumProperty(  # type: ignore[assignment]
+        name="Drawing Workspace",
+        description="Choose how many imported pages Blender evaluates at once",
+        items=[
+            ("auto", "Automatic", "Use separate editable scenes for 16 or more pages, except Overlay"),
+            ("together", "All Sheets Together", "Keep all page collections visible in the current scene"),
+            ("sheets", "One Scene per Sheet", "Open each editable sheet with Blender's Scene selector"),
+        ],
+        default="auto",
+    )
+
     page_arrangement: EnumProperty(  # type: ignore[assignment]
         name="Page Layout",
         description="How multi-page imports are arranged in the scene",
@@ -419,6 +430,7 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
             "keep_selection_after_focus": self.keep_selection_after_focus,
             "auto_hide_default_cube": self.auto_hide_default_cube,
             "page_arrangement": self.page_arrangement,
+            "page_workspace": getattr(self, "page_workspace", "auto"),
             "page_gap_ratio": self.page_gap_ratio,
             "model3d_mode": self.model3d_mode if SHAPE_EXTRUSION_UI_ENABLED else "off",
             "model3d_depth_mm": self.model3d_depth_mm if SHAPE_EXTRUSION_UI_ENABLED else 3.175,
@@ -616,6 +628,8 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         )
         if report_path:
             summary_msg += f"; report: {report_path}"
+        if stats.get("sheet_scenes"):
+            summary_msg += " Use the Scene selector to open each editable sheet."
         self.report({"INFO"}, summary_msg)
         self._report_pdf_repair(stats)
         modified_install_warning = _modified_install_warning(stats)
@@ -722,6 +736,7 @@ class IMPORT_OT_pdf_vector(bpy.types.Operator, ImportHelper):
         box.prop(self, "auto_focus_view")
         box.prop(self, "keep_selection_after_focus")
         box.prop(self, "auto_hide_default_cube")
+        box.prop(self, "page_workspace")
         box.prop(self, "page_arrangement")
         if self.page_arrangement == "compact":
             box.prop(self, "page_gap_ratio")

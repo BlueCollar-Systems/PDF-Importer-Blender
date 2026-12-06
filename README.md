@@ -14,6 +14,10 @@ Powered by the pdfcadcore shared extraction library and PyMuPDF.
 3. Use **File → Import → PDF Vector (.pdf)** (or drag and drop a PDF into Blender 4.1+).
    - *Upgrading:* Disable the add-on in Preferences, close all Blender windows, reopen Blender, and install the new ZIP.
 
+## Opening a large drawing
+
+Use **File → Import → PDF Vector** and select **All**. With **Drawing Workspace** set to **Automatic**, selections of 16 or more sheets open as individual editable scenes. Use the Scene selector at the top of Blender to move between paper-framed sheets. The original scene stays in the project with its own camera and the first imported page. **All Sheets Together** keeps every page visible in the current scene. **Overlay** also keeps the pages together when the workspace is Automatic.
+
 ## Features
 
 - **4 Import Modes** (BCS-ARCH-001) -- Auto (default, picks strategy per page), Vector, Raster, Hybrid

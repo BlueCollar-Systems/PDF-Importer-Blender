@@ -289,6 +289,8 @@ class TestImportReportWriter(unittest.TestCase):
             self.assertFalse(delivery["verified"])
             self.assertEqual(data["extra"]["result_status"], "incomplete")
             self.assertIn("text_delivery", data["extra"]["terminal_failure"])
+            self.assertIn("incomplete", data["extra"]["human_summary"])
+            self.assertNotIn("Overall fidelity", data["extra"]["human_summary"])
             self.assertFalse(data["extra"]["import_contract_ready"]["ready"])
 
     def test_disabled_text_delivery_is_not_required_by_contract(self) -> None:
