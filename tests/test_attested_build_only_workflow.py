@@ -101,6 +101,16 @@ def test_shipped_record_emits_signed_producer_identity(tmp_path, monkeypatch):
     ]
 
 
+def test_transferred_zip_must_match_supplied_native_digest(tmp_path, monkeypatch):
+    _, _, record = _candidate(tmp_path, monkeypatch)
+    assert 'TESTED_ASSET_SHA256: ${{ inputs.tested_asset_sha256 }}' in _workflow()
+    monkeypatch.setenv("TESTED_ASSET_SHA256", record["artifact"]["sha256"])
+    exec(compile(_transfer_script(), str(WORKFLOW), "exec"), {})
+    monkeypatch.setenv("TESTED_ASSET_SHA256", "0" * 64)
+    with pytest.raises(SystemExit, match="differs from the ZIP tested"):
+        exec(compile(_transfer_script(), str(WORKFLOW), "exec"), {})
+
+
 def test_publisher_only_retry_uses_the_original_producer_attempt(tmp_path, monkeypatch):
     _candidate(tmp_path, monkeypatch)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")

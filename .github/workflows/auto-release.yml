@@ -9,6 +9,10 @@ on:
         type: boolean
         required: true
         default: false
+      tested_asset_sha256:
+        description: Optional SHA-256 of the ZIP tested in Blender. Publication stops if it differs.
+        type: string
+        default: ''
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -229,6 +233,7 @@ jobs:
 
       - name: Download and verify exact attested candidate
         env:
+          TESTED_ASSET_SHA256: ${{ inputs.tested_asset_sha256 }}
           GH_TOKEN: ${{ github.token }}
           BUILD_REF: ${{ needs.release.outputs.build_ref }}
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
@@ -297,6 +302,9 @@ jobs:
           if any(artifact[key] != value or type(artifact[key]) is not type(value)
                  for key, value in observed.items()):
               raise SystemExit("Transferred ZIP bytes differ from attested candidate")
+          tested_sha = os.environ.get("TESTED_ASSET_SHA256", "").lower()
+          if tested_sha and tested_sha != observed["sha256"]:
+              raise SystemExit("Release ZIP differs from the ZIP tested in Blender")
           PY
           for candidate in dist/*.zip dist/release-candidate-provenance.json; do
             gh attestation verify "$candidate" --repo "$GITHUB_REPOSITORY" \
