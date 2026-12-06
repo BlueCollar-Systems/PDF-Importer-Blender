@@ -324,32 +324,6 @@ python -m ruff check .
 python -m pytest tests/ -v
 ```
 
-## Large editable drawings
-
-From a source checkout, run the sheet-scene importer with the PDF Vector Importer installed in Blender.
-
-```powershell
-python tools/import_sheet_scenes.py drawing.pdf drawing.blend --blender "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"
-```
-
-Choose a new output filename. Each sheet imports in its own Blender process and becomes a local, editable scene in the final file. Switch sheets in Blender's Scene selector. The page camera fits the original paper rectangle. The default uses the normal Auto strategy and editable 3D text. Use `--pages 1,3-5` for a selection or `--text-mode text` for flat editable text.
-
-The adjacent `drawing.sheets` folder keeps standalone sheets and their original import reports. Rerun the same command after interruption to reuse completed sheets. If a sheet is incomplete, the command lists its report, saves the available scenes in a separate `drawing.partial.blend`, and exits with an error so that the missing work is visible. Final assembly still requires enough memory for the combined native file. The individual sheet files can also be opened separately.
-
-To reuse sheets from verified imports, run `python tools/import_sheet_scenes.py drawing.pdf drawing.blend --saved-sheets sources.json`. This uses the existing native text and geometry. It compares the original PDF and each contributing model to their SHA-256 in the manifest, checks the original collection name and object count, and frames the saved paper rectangle. Model paths can be absolute or relative to the manifest. Supply a manifest from a trusted native verification run, using this structure:
-
-```json
-{
-  "source_sha256": "<original PDF SHA-256>",
-  "pages": [
-    {"page": 3, "model": "prior.blend", "model_sha256": "<model SHA-256>",
-     "source_collection": "PDF_Page_3", "objects": 120}
-  ]
-}
-```
-
-Each contributing model opens once to read its native scene settings. For a large source model, include the prior native readback’s `presentation` object on **every** selected row from that model. The command can then load only the named collections and worlds. The object contains the four `collection_rect` coordinates from `pdf_page_rect_m`, the source `world_name` (or `null`), and `settings` with Blender’s `unit_settings` (`system`, `scale_length`, `length_unit`, `system_rotation`), `display_settings` (`display_device`) and `view_settings` (`view_transform`, `look`, `exposure`, `gamma`). The recorded paper rectangle is checked against the stored geometry before saving.
-
 ## Batch Import
 
 Run batch import summaries across a folder of PDFs:
