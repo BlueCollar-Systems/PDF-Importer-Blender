@@ -55,6 +55,9 @@ def grouped_fill_primitives(page_data, *, progress_callback=None, limits=None, t
     seen = set()
     for row in getattr(page_data, "_source_drawings", ()) or ():
         order = row.get("seqno")
+        # Visible pieces of one clipped rectangle are already disjoint faces.
+        if order in getattr(page_data, "_partitioned_fill_orders", ()):
+            continue
         if (type(order) is not int or row.get("type") != "f"
                 or type(row.get("even_odd")) is not bool or row.get("fill") is None
                 or row.get("bcs_compound_clip_fill")):

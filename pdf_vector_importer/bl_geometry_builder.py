@@ -1554,7 +1554,9 @@ def build_page(
             create_face = bool(make_faces and has_fill and len(prim.points) >= 3 and not is_giant_page_fill)
             create_outline = bool(len(prim.points) >= 2 and has_stroke)
             # Keep fills slightly below linework to avoid z-fighting.
-            face_z = line_z_offset_m - max(0.0005, (_MIN_BEVEL_DEPTH * 1.5))
+            face_z = line_z_offset_m if getattr(prim, "source_stroke_face", False) else (
+                line_z_offset_m - max(0.0005, (_MIN_BEVEL_DEPTH * 1.5))
+            )
 
             if create_face:
                 face_mat = _get_or_create_material(
