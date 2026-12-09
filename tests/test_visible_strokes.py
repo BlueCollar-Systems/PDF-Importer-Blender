@@ -83,4 +83,6 @@ def test_unqualified_cover_retains_earlier_stroke():
     with drawing(content) as doc:
         page = extract_visible(doc[0], 1, scale=72 / 25.4)
         stroke = next(p for p in page.primitives if p.source_draw_order == 0)
-        assert stroke.points == pytest.approx([(5, 50), (95, 50)])
+        start, end = stroke.points
+        assert start == pytest.approx((5, 50))
+        assert end == pytest.approx((95, 50))
