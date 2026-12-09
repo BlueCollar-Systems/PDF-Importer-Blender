@@ -4911,6 +4911,10 @@ def iter_import_pdf(
             total_stats["complexity"] = complexity
             _progress(_page_progress(i, 0.40), complexity["message"])
 
+            if import_mode != "raster" and import_cfg.make_faces and import_cfg.model3d_mode == "off":
+                from .bl_visible_strokes import apply_visible_paint
+                apply_visible_paint(page, page_data, import_cfg.user_scale, import_cfg.flip_y, import_cfg.map_dashes)
+
             # Bind exact visible source marks before optional micro-line cleanup.
             # Their tiny centerline length does not describe their painted area.
             from .bl_source_capsules import (
