@@ -116,8 +116,8 @@ def test_family_only_trace_mapping_cannot_replace_original_program_binding(
     pdf, _ = symbolic_subset_pdf(deterministic_exact_font)
     try:
         original = embedded_fonts._page_program_glyph_maps
-        def without_program_map(*args):
-            original(*args)  # Retain real inferred-spacing occurrence flags.
+        def without_program_map(*args, **kwargs):
+            original(*args, **kwargs)  # Retain real inferred-spacing occurrence flags.
             return {}, set()
         monkeypatch.setattr(embedded_fonts, "_page_program_glyph_maps", without_program_map)
         catalog, span = prepared_catalog(pdf)
@@ -133,8 +133,8 @@ def test_ambiguous_original_program_does_not_gain_a_space_proof(deterministic_ex
     pdf, _ = symbolic_subset_pdf(deterministic_exact_font)
     try:
         original = embedded_fonts._page_program_glyph_maps
-        def ambiguous(*args):
-            maps, _ = original(*args)
+        def ambiguous(*args, **kwargs):
+            maps, _ = original(*args, **kwargs)
             return maps, set(maps)
         monkeypatch.setattr(embedded_fonts, "_page_program_glyph_maps", ambiguous)
         catalog = EmbeddedFontCatalog.from_page(pdf[0], 1)
