@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 
 from .pdfcadcore.drawing_clips import _clip_contour, _contours
-from .bl_visible_strokes import _bounds, _overlap
+from .bl_visible_strokes import _bounds, _clip_boxes, _intersection, _overlap
 
 
 @dataclass
@@ -136,30 +136,6 @@ def _spans(page, fitz):
     finally:
         api.fz_close_device(device)
     return device.spans
-
-
-def _clip_boxes(row):
-    """Disjoint strips of a simple rectilinear path, including re-entrant corners."""
-    contours, curved = _contours(row["items"])
-    if curved or len(contours) != 1:
-        raise ValueError("complex pattern clip")
-    points = contours[0]
-    edges = list(zip(points, points[1:] + points[:1], strict=True))
-    if len(edges) > 512 or any(x != u and y != v for (x, y), (u, v) in edges):
-        raise ValueError("non-rectilinear pattern clip")
-    levels = sorted({y for _, y in points})
-    boxes = []
-    for top, bottom in zip(levels, levels[1:], strict=False):
-        middle = (top + bottom) / 2
-        xs = sorted(x for (x, y), (_, v) in edges if min(y, v) < middle < max(y, v))
-        boxes.extend(
-            (l, top, r, bottom) for l, r in zip(xs[::2], xs[1::2], strict=True) if l < r
-        )
-    return boxes
-
-
-def _intersection(a, b):
-    return (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
 
 
 def _outer_loop(points, half_width):

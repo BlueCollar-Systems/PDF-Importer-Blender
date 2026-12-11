@@ -86,3 +86,20 @@ def test_unqualified_cover_retains_earlier_stroke():
         start, end = stroke.points
         assert start == pytest.approx((5, 50))
         assert end == pytest.approx((95, 50))
+
+
+def test_projecting_diagonal_is_cut_to_the_later_clipped_fill():
+    # The larger rectangle paints only within its clip. The projecting end
+    # and the parts of the diagonal outside that window must survive.
+    content = ("2 J 2 w 10 10 m 50 50 l S q 20 20 15 15 re W n "
+               "1 g 5 5 75 75 re f Q")
+    with drawing(content) as doc:
+        data = extract_visible(doc[0], 1, scale=72 / 25.4)
+        ink = [p for p in data.primitives if p.source_draw_order == 0]
+        assert all(p.source_stroke_face for p in ink)
+        assert min(x for p in ink for x, y in p.points) == pytest.approx(10-2**.5)
+        assert max(x for p in ink for x, y in p.points) == pytest.approx(50+2**.5)
+        # Clipping the width-two diagonal strip from a 15-by-15 square
+        # leaves two corner triangles outside the strip.
+        covered = 15**2 - (15-2**.5)**2
+        assert sum(p.area for p in ink) == pytest.approx((40*2**.5+2)*2-covered)

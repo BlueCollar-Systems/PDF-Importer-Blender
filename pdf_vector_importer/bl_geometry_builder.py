@@ -1614,7 +1614,9 @@ def build_page(
                     prim=prim,
                 )
                 if face_obj is not None:
-                    _own_source_fill(face_obj, prim.points)
+                    # A clipped pen lies on the stroke plane, above the fill band.
+                    if not getattr(prim, "source_stroke_face", False):
+                        _own_source_fill(face_obj, prim.points)
                     if 0.0 < prim.fill_opacity < 1.0:
                         config.setdefault("_source_paint_objects", {})[prim.id] = (
                             face_obj,
