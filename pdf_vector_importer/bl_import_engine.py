@@ -4854,6 +4854,20 @@ def iter_import_pdf(
             # Read beside the clip-fill records, from the same extracted page.
             page_glyph_code_issues = core_glyph_code_issues(page)
 
+            tile_layers = []
+            if import_mode != "raster" and import_cfg.make_faces:
+                from .bl_tiling_patterns import pattern_layers
+                try:
+                    tile_layers, cell_orders, tile_issues = pattern_layers(page)
+                except (ArithmeticError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                    cell_orders = set()
+                    tile_issues = [dict(stage="tiling_pattern", status="failed", reason=str(exc))]
+                if cell_orders:
+                    # get_drawings exposes one unplaced copy of the tile artwork.
+                    page_data.primitives = [p for p in page_data.primitives if p.source_draw_order not in cell_orders]
+                    page_clip_fill_issues = [row for row in page_clip_fill_issues if row.get("seqno") not in cell_orders]
+                total_stats["geometry_delivery_issues"].extend(dict(page=page_num, **item) for item in tile_issues)
+
             # 9a. Auto-mode classification (before extraction)
             if import_mode == "auto":
                 t_phase = time.perf_counter()
@@ -4874,7 +4888,7 @@ def iter_import_pdf(
                     text_words_count=len(text_words),
                     page_area=page_area,
                 )
-                if _should_rasterize_auto_page(classification):
+                if not tile_layers and _should_rasterize_auto_page(classification):
                     _progress(
                         _page_progress(i, 0.15),
                         f"Auto-mode: {classification['reason']} — favoring raster import for page {page_num}",
@@ -4956,6 +4970,7 @@ def iter_import_pdf(
             if (
                 import_mode == "auto"
                 and import_cfg.raster_fallback
+                and not tile_layers
                 and _looks_like_text_cloud_page(len(page_data.primitives), page_data.text_items)
             ):
                 profile = _text_item_profile(page_data.text_items)
@@ -5009,7 +5024,7 @@ def iter_import_pdf(
                 t_phase = time.perf_counter()
                 if import_mode == "raster":
                     page_raster_trigger = "raster_page"
-                elif import_cfg.raster_fallback and (
+                elif import_cfg.raster_fallback and not tile_layers and (
                     not page_data.primitives or _looks_like_page_frame_only(page_data)
                 ):
                     # The sparse-page fallback applies to a page without
@@ -5168,6 +5183,14 @@ def iter_import_pdf(
                     cancelled_page = page_num
                     _discard_page_collection(page_col)
                     break
+                if tile_layers:
+                    from .bl_tiling_patterns import build_patterns
+                    mesh_count, issues = build_patterns(
+                        page, page_data, tile_layers, page_col, page_builder_config,
+                        import_cfg.user_scale, import_cfg.flip_y,
+                    )
+                    page_stats["meshes"] += mesh_count
+                    page_stats["geometry_delivery_issues"].extend(issues)
                 if prepared_round_strokes and not page_stats.get('model3d_solids'):
                     from .bl_round_strokes import apply_round_strokes
 

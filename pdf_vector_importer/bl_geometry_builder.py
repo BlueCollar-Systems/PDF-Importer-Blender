@@ -694,6 +694,9 @@ def _create_nurbs_circle(
     material: bpy.types.Material,
     z_offset_m: float = 0.0,
     use_tubes: bool = False,
+    dash_pattern=None,
+    dash_phase=0.,
+    source_points=(),
 ) -> bpy.types.Object:
     """Create a NURBS circle curve object."""
     curve_data = bpy.data.curves.new(name=name, type="CURVE")
@@ -701,20 +704,44 @@ def _create_nurbs_circle(
 
     curve_data.bevel_depth = _curve_bevel_depth(line_width, use_tubes)
 
-    # Blender NURBS circle: 8-point circle approximation
-    spline = curve_data.splines.new("NURBS")
-    num_pts = 8
-    cx, cy = center[0] * MM_TO_M, center[1] * MM_TO_M
-    r_m = radius * MM_TO_M
-    circle_pts = []
-    for i in range(num_pts):
-        angle = 2.0 * math.pi * i / num_pts
-        circle_pts.append(
-            (cx + r_m * math.cos(angle), cy + r_m * math.sin(angle))
-        )
-    _write_spline_points(spline, circle_pts, z_offset_m=z_offset_m)
-    spline.use_cyclic_u = True
-    spline.order_u = 3
+    from .capsule_nurbs import capsule_controls
+
+    runs = _dash_polyline([(0., 0.), (math.tau * radius, 0.)], dash_pattern, dash_phase) if dash_pattern else None
+    if runs is None or (len(runs) == 1 and runs[0][0][0] == 0 and runs[0][-1][0] == math.tau * radius):
+        # A zero-length round-capped segment is four exact rational quarter arcs.
+        _, controls = capsule_controls(dict(start=center, end=center, length=0, width=2 * radius))
+        arcs = [(True, controls)]
+    else:
+        # Measure dash lengths on the circumference from the PDF path's seam,
+        # in its original direction. Each open quadratic spans at most 90 degrees.
+        cx, cy = center
+        seam = math.atan2(source_points[0][1]-cy, source_points[0][0]-cx) if source_points else 0.
+        winding = sum((x-cx)*(v-cy) - (u-cx)*(y-cy)
+                      for (x, y), (u, v) in zip(source_points, source_points[1:], strict=False))
+        direction = -1 if winding < 0 else 1
+        arcs = []
+        for run in runs:
+            start = seam + direction * run[0][0] / radius
+            sweep = direction * (run[-1][0] - run[0][0]) / radius
+            pieces = max(1, math.ceil(abs(sweep) / (math.pi / 2)))
+            step = sweep / pieces
+            weight = math.cos(step / 2)
+            for i in range(pieces):
+                a = start + i * step
+                controls = [(radius*math.cos(t)/w, radius*math.sin(t)/w, w)
+                            for t, w in ((a, 1.), (a+step/2, weight), (a+step, 1.))]
+                arcs.append((False, controls))
+    for cyclic, controls in arcs:
+        spline = curve_data.splines.new("NURBS")
+        coordinates = [((center[0] + x) * MM_TO_M, (center[1] + y) * MM_TO_M)
+                       for x, y, _ in controls]
+        _write_spline_points(spline, coordinates, z_offset_m=z_offset_m)
+        for point, (_, _, weight) in zip(spline.points, controls, strict=True):
+            point.co[3] = weight
+        spline.order_u = 3
+        spline.use_endpoint_u = not cyclic
+        spline.use_bezier_u = cyclic
+        spline.use_cyclic_u = cyclic
 
     curve_data.materials.append(material)
 
@@ -1490,15 +1517,11 @@ def build_page(
                         stats["model3d_solids"] += 1
 
                 if has_stroke or not has_fill:
+                    dash_pattern, phase = _prim_dashes(prim)
                     _create_nurbs_circle(
-                        obj_name,
-                        prim.center,
-                        prim.radius,
-                        target_col,
-                        prim.line_width,
-                        mat,
-                        z_offset_m=line_z_offset_m,
-                        use_tubes=use_line_tubes,
+                        obj_name, prim.center, prim.radius, target_col, prim.line_width, mat,
+                        z_offset_m=line_z_offset_m, use_tubes=use_line_tubes,
+                        dash_pattern=dash_pattern, dash_phase=phase, source_points=prim.points,
                     )
                     stats["circles"] += 1
             elif prim.points and len(prim.points) >= 3:
