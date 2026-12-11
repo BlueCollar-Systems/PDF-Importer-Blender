@@ -52,9 +52,10 @@ KNOWN_DIVERGENCES: Dict[str, Dict[str, str]] = {
     # warning (build_pdf_repair_note), added to the variant unchanged.
     "BL": {
         "drawing_clips.py": "7b13698500ca6d0c9c0e0242a136c61333c6a9c9b26bc198b41e29425af14e6b",
-        "embedded_fonts.py": "f5608470f7ef93b6555b2635e87debfe4941e54badcd8295a62c944a1de4b2e4",
+        "embedded_fonts.py": "7db05165fffa8e7a4c89eab5770e846ae37178f480bb2f8d155f98a8336fdf62",
         "import_report.py": "295583d1bb66d5a6d83777055caa5844f2dca5cadd5cdde8d325d4209b87270a",
-        "primitive_extractor.py": "29f2af899ec5d028a03ec7d50004c80e033607ebe2600d9030c40de246f6f8ca",
+        "primitive_extractor.py": "508d0fd01533aa2ec6a8d2c290502cc2d23743449acab7ea2d6efa1f3804c3d4",
+        "primitives.py": "596b43d89ab2ff9b6787b895c7422f887c9fe4cc3cbba7caecbfec79c67fb3c7",
     },
     # Reviewed LibreCAD source/legacy-runtime behavior plus the truthful text
     # delivery summary at be7ba5d; no 3D host report is replaced by these bytes.

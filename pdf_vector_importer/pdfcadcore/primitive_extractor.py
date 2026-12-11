@@ -819,22 +819,36 @@ def _character_layout(line, span, font, to_model, glyph_queues):
         bbox = char.get("bbox")
         if not bbox or len(bbox) < 4 or quad is None:
             continue
+        origin = char.get("origin")
+        verified = char.get("source_font_binding_verified") is True
+        component = char.get("source_component_cell") if verified else None
+        if component:
+            component_gid, origin, quad = component
+            xs, ys = zip(*quad, strict=True)
+            bbox = (min(xs), min(ys), max(xs), max(ys))
         x0, y0, x1, y1 = map(float, bbox[:4])
         source_bbox = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        origin = char.get("origin")
         if origin and len(origin) >= 2:
             source_origin = (float(origin[0]), float(origin[1]))
         else:
             source_origin = tuple(quad[3])
         target_quad = tuple(to_model(x, y) for x, y in quad)
         target_origin = to_model(*source_origin)
-        glyph_id = _pop_trace_glyph_id(glyph_queues, font, text)
-        bound_glyph = char.get("source_trace_glyph_id")
-        if char.get("source_font_binding_verified") is True and isinstance(bound_glyph, int):
-            glyph_id = bound_glyph
-        elif char.get("source_font_program_sha256") and len(text) == 1 and ord(text) >= 32:
-            glyph_id = None
         trace_codepoint = None
+        composite_gid = None
+        bound_glyph = char.get("source_trace_glyph_id")
+        if component:
+            glyph_id = component_gid
+            composite_gid = bound_glyph
+            trace_codepoint = char["source_glyph_trace_codepoint"]
+            if source_origin == tuple(char["origin"]) and quad[0] == char["quad"][0]:
+                _pop_trace_glyph_id(glyph_queues, font, chr(trace_codepoint))
+        else:
+            glyph_id = _pop_trace_glyph_id(glyph_queues, font, text)
+            if verified and isinstance(bound_glyph, int):
+                glyph_id = bound_glyph
+            elif char.get("source_font_program_sha256") and len(text) == 1 and ord(text) >= 32:
+                glyph_id = None
         if glyph_id is None and len(text) == 1 and ord(text) < 32 and char.get("source_font_binding_verified") is True:
             candidates = glyph_queues.get(("replacement_zero", font, *source_origin), ())
             # An unencoded source control may be exposed as its original byte
@@ -863,6 +877,7 @@ def _character_layout(line, span, font, to_model, glyph_queues):
             source_glyph_trace_codepoint=trace_codepoint,
             source_stext_flags=char.get("source_stext_flags"),
             source_synthetic_spacing=char.get("source_synthetic_spacing") is True,
+            source_composite_glyph_id=composite_gid,
         ))
     return tuple(layouts)
 

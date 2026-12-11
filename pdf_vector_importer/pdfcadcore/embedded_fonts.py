@@ -7,6 +7,7 @@ TTF cmap tables are repaired from PyMuPDF text-trace glyph identities.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from io import BytesIO
@@ -765,7 +766,152 @@ def _page_unicode_glyph_maps(
     return mappings, ambiguous, None
 
 
-def _page_program_glyph_maps(page, source_text=None):
+_LATIN_LIGATURES = {
+    0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl",
+}
+
+
+def _expanded_ligature_candidates(source_text, occurrences):
+    """Find a unique painted ligature and its contiguous ActualText placeholders."""
+    anchors = {key[2:] for key in occurrences if key[1] in _LATIN_LIGATURES}
+    if not anchors:
+        return
+    paints = {}
+    for key, glyphs in occurrences.items():
+        if key[2:] in anchors:
+            paints.setdefault(key[2:], []).extend((key, gid) for gid in glyphs)
+    spans = [span for block in source_text.get("blocks", ()) if block.get("type") == 0
+             for line in block.get("lines", ()) for span in line.get("spans", ())]
+    origins = Counter(tuple(c["origin"]) for s in spans for c in s.get("chars", ())
+                      if "origin" in c and tuple(c["origin"]) in anchors)
+    for span in spans:
+        name = _without_subset_prefix(span.get("font"))
+        chars = span.get("chars", ())
+        for index, first in enumerate(chars):
+            origin = tuple(first.get("origin", ()))
+            if origins[origin] != 1 or len(paints.get(origin, ())) != 1:
+                continue
+            (trace_name, cp, *_), gid = paints[origin][0]
+            spelling = _LATIN_LIGATURES.get(cp)
+            if (trace_name != name or not spelling or first.get("c") != spelling[0]
+                    or not 0 < gid < MAX_EMBEDDED_FONT_GLYPHS):
+                continue
+            group = chars[index:index + len(spelling)]
+            digest = first.get("source_font_program_sha256", "")
+            if (len(group) != len(spelling) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                    or not all(c.get("c") == letter
+                               and c.get("source_font_character_codepoint") == ord(letter)
+                               and c.get("source_font_program_sha256") == digest
+                               and c.get("source_font_binding_verified") is True
+                               and c.get("source_writing_mode") == 0
+                               for c, letter in zip(group, spelling, strict=True))):
+                continue
+            quad = first.get("quad")
+            if not quad or len(quad) != 4:
+                continue
+            # ActualText spends the paint cell on the first letter. All the
+            # remaining letters must be zero-width at that cell's trailing edge.
+            end = (quad[1], quad[1], quad[2], quad[2])
+            frame = ("source_font_size_pdf", "source_font_ascender", "source_font_descender",
+                     "source_stext_flags")
+            if all(c.get("quad") == end and all(c.get(k) == first.get(k) for k in frame)
+                   and (name, ord(c["c"]), *c["origin"]) not in occurrences
+                   for c in group[1:]):
+                yield digest, cp, gid, group
+
+
+def _composite_advances(asset, codepoint, gid):
+    """Prove the drawn composite is exactly these separately editable letters."""
+    from fontTools.ttLib import TTFont, TTLibError
+
+    try:
+        # A repaired cmap can change what Blender draws. Require the same
+        # component glyphs and advances in the original and delivery programs.
+        programs = (asset.source_bytes,) if asset.source_bytes == asset.usable_bytes else (
+            asset.source_bytes, asset.usable_bytes)
+        previous = None
+        for data in programs:
+            _validate_font_work_bounds(data)
+            with TTFont(BytesIO(data)) as font:
+                cmap = font.getBestCmap() or {}
+                name = cmap.get(codepoint)
+                if not name or font.getGlyphID(name) != gid:
+                    return None
+                glyph = font["glyf"][name]
+                letters = _LATIN_LIGATURES[codepoint]
+                if not glyph.isComposite() or len(glyph.components) != len(letters):
+                    return None
+                components = []
+                offset = 0
+                for letter, part in zip(letters, glyph.components, strict=True):
+                    part_name, matrix = part.getComponentInfo()
+                    if cmap.get(ord(letter)) != part_name or matrix != (1, 0, 0, 1, offset, 0):
+                        return None
+                    width = font["hmtx"][part_name][0]
+                    if width <= 0:
+                        return None
+                    components.append((font.getGlyphID(part_name), width))
+                    offset += width
+                if offset != font["hmtx"][name][0]:
+                    return None
+                result = (font["head"].unitsPerEm, components)
+                if previous is not None and result != previous:
+                    return None
+                previous = result
+        return previous
+    except (AssertionError, AttributeError, EOFError, IndexError, KeyError, OSError,
+            RuntimeError, TTLibError, TypeError, ValueError, struct.error):
+        return None
+
+
+def _component_cells(first, upm, parts):
+    ul, ur, _, ll = first["quad"]
+    origin = first["origin"]
+    dx, dy = ur[0] - ul[0], ur[1] - ul[1]
+    # Recover a font-unit vector from the original affine cell. PDF /W may
+    # be rounded, so subdividing its box in width ratios drifts.
+    area = abs(dx * (ul[1] - ll[1]) - dy * (ul[0] - ll[0]))
+    height = first["source_font_ascender"] - first["source_font_descender"]
+    size = first["source_font_size_pdf"]
+    if not all(math.isfinite(v) and v > 0 for v in (area, height, size, upm)):
+        return ()
+    scale = size * size * height / (area * upm)
+
+    def point_at(point, units):
+        return point[0] + dx * scale * units, point[1] + dy * scale * units
+
+    start = 0
+    cells = []
+    for part_gid, width in parts:
+        stop = start + width
+        quad = (point_at(ul, start), point_at(ul, stop),
+                point_at(ll, stop), point_at(ll, start))
+        cells.append((part_gid, point_at(origin, start), quad))
+        start = stop
+    return cells
+
+
+def _bind_composite_ligatures(candidates, assets):
+    programs = {a.source_sha256: a for a in assets}
+    proofs = {}
+    for digest, cp, gid, group in candidates:
+        asset = programs.get(digest)
+        if asset is None or asset.source_format not in {"ttf", "otf"}:
+            continue
+        key = (digest, cp, gid)
+        if key not in proofs:
+            proofs[key] = _composite_advances(asset, cp, gid)
+        if not proofs[key]:
+            continue
+        cells = _component_cells(group[0], *proofs[key])
+        if not cells:
+            continue
+        for char, cell in zip(group, cells, strict=True):
+            char.update(source_component_cell=cell, source_font_binding_verified=True,
+                        source_trace_glyph_id=gid, source_glyph_trace_codepoint=cp)
+
+
+def _page_program_glyph_maps(page, source_text=None, *, ligatures=None):
     """Separate identically named programs using verified character occurrences.
 
     The exact font buffer SHA and exact Unicode/origin occurrence must agree.
@@ -789,6 +935,8 @@ def _page_program_glyph_maps(page, source_text=None):
             except (IndexError, KeyError, TypeError, ValueError):
                 continue
             occurrences.setdefault((name, codepoint, *origin), []).append(glyph)
+    if ligatures is not None:
+        ligatures.extend(_expanded_ligature_candidates(source_text, occurrences))
     characters = {}
     for block in source_text.get("blocks", ()):
         if block.get("type") != 0:
@@ -1164,7 +1312,8 @@ class EmbeddedFontCatalog:
         ambiguous_names: set[str] = set()
         ambiguous_exact_names: set[str] = set()
         glyph_maps, ambiguous_maps, trace_failure = _page_unicode_glyph_maps(page)
-        program_maps, ambiguous_programs = _page_program_glyph_maps(page, source_text)
+        ligatures = []
+        program_maps, ambiguous_programs = _page_program_glyph_maps(page, source_text, ligatures=ligatures)
         try:
             page_records = tuple(page.get_fonts(full=True))
             records = page_records + _annotation_font_records(page)
@@ -1448,6 +1597,8 @@ class EmbeddedFontCatalog:
                 failures.pop(delivery_name, None)
             if base_name not in ambiguous_names:
                 failures.pop(base_name, None)
+        if ligatures:
+            _bind_composite_ligatures(ligatures, candidates)
         catalog = cls(page_number, assets, failures, candidates, program_failures)
         source_digests = {asset.source_sha256 for asset in candidates}
         catalog._source_space_glyph_ids = MappingProxyType({
