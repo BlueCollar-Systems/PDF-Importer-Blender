@@ -190,10 +190,10 @@ def _impossibility_proof_failures(
         if (outcome.entity is not None or outcome.entity_ids or outcome.owned_objects
                 or outcome.owned_datablocks or outcome.owned_artifacts):
             failures.append('outline_native_allocation_prevents_fallback')
-        for field in ('source_outline_sha256', 'pdf_sha256', 'svg_sha256'):
-            value = evidence.get(field)
+        for digest_name in ('source_outline_sha256', 'pdf_sha256', 'svg_sha256'):
+            value = evidence.get(digest_name)
             if not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value):
-                failures.append(f'outline_{field}_unbound')
+                failures.append(f'outline_{digest_name}_unbound')
         absence = evidence.get('source_font_absence') or {}
         positive = (
             absence.get('reason') == 'embedded_font_asset_build_failed'
