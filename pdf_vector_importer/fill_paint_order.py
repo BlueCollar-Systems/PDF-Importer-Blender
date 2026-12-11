@@ -2,7 +2,7 @@
 
 This limited pass does not reorder fills against strokes, text or images. It
 separates already-built opaque faces within a 0.05 mm display band; unknown
-source order or nonopaque overlap prevents a component from being moved.
+source order prevents movement, and nonopaque faces anchor their display plane.
 """
 from __future__ import annotations
 
@@ -110,18 +110,41 @@ def fill_depth_plan(records, budget_m=0.00005):
         remaining -= component
         if len(component) == 1:
             continue
-        if any(type(records[i].get("seqno")) is not int or records[i]["seqno"] < 0
-               or records[i].get("opaque") is not True for i in component):
+        known = all(type(records[i].get("seqno")) is int and records[i]["seqno"] >= 0 for i in component)
+        pinned = {i for i in component if records[i].get("opaque") is not True}
+        opaque = component - pinned
+        if not known or pinned:
             output.append({"status": "unqualified", "reason": "unknown_or_nonopaque_overlapping_fill",
-                           "ids": [records[i]["id"] for i in sorted(component)]})
-            continue
+                           "ids": [records[i]["id"] for i in sorted(component if not known else pinned)]})
+            if not known or not any(adjacent[i] & opaque for i in opaque):
+                continue
+        order = sorted(component, key=lambda i: records[i]["seqno"])
+        earlier = {i: [j for j in adjacent[i] if records[j]["seqno"] < records[i]["seqno"]] for i in order}
+        later = {i: [j for j in adjacent[i] if records[j]["seqno"] > records[i]["seqno"]] for i in order}
         rank = {}
-        for i in sorted(component, key=lambda index: records[index]["seqno"]):
-            rank[i] = max((rank[j] + 1 for j in adjacent[i]
-                           if records[j]["seqno"] < records[i]["seqno"]), default=0)
-        highest = max(rank.values())
+        if pinned:
+            # Leave translucent paint on its original plane. Only separate
+            # opaque paints where doing so preserves order against every pin.
+            before_pin, after_pin = set(pinned), set(pinned)
+            for i in reversed(order):
+                if any(j in before_pin for j in later[i]):
+                    before_pin.add(i)
+            for i in order:
+                if any(j in after_pin for j in earlier[i]):
+                    after_pin.add(i)
+            rank = dict.fromkeys(component, 0)
+            for i in reversed(order):
+                if i in before_pin and i not in after_pin:
+                    rank[i] = min(rank[j] for j in later[i]) - 1
+            for i in order:
+                if i not in before_pin:
+                    rank[i] = max((max(0, rank[j]) + 1 for j in earlier[i]), default=0)
+        else:
+            for i in order:
+                rank[i] = max((rank[j] + 1 for j in earlier[i]), default=0)
+        highest = max(rank.values()) - min(rank.values())
         if highest == 0:
-            continue  # Same original paint operation: no invented subpath order.
+            continue
         output.append({"status": "qualified", "budget_m": budget_m,
                        "rows": [{"id": records[i]["id"], "seqno": records[i]["seqno"],
                                  "rank": rank[i], "offset_m": budget_m * rank[i] / highest}
@@ -137,7 +160,10 @@ def validate_source_fill(spec, native_members, graph):
     obj = spec["object"]
     present = (native_members.contains(obj) if isinstance(native_members, _NativeMemberIndex)
                else any(same_native_object(obj, member) for member in native_members))
-    if not present or obj.type != "MESH" or len(obj.data.polygons) != 1:
+    if not present or obj.type != "MESH":
+        raise ValueError("Opaque fill native ownership changed")
+    face_sizes = spec.get("pattern_face_sizes") or [len(obj.data.vertices)]
+    if len(obj.data.polygons) != len(face_sizes):
         raise ValueError("Opaque fill native ownership changed")
     if obj.parent is not None or obj.modifiers or obj.constraints or obj.hide_render:
         raise ValueError("Opaque fill has an unsupported native transform or visibility")
@@ -145,7 +171,7 @@ def validate_source_fill(spec, native_members, graph):
     if len(points) < 3:
         raise ValueError("Opaque fill polygon has fewer than three source vertices")
     expected = [(x * 0.001, y * 0.001) for x, y in spec["points_mm"]]
-    if len(expected) > 1 and expected[0] == expected[-1]:
+    if not spec.get("pattern_face_sizes") and len(expected) > 1 and expected[0] == expected[-1]:
         expected.pop()
     world = [obj.matrix_world @ vertex.co for vertex in obj.data.vertices]
     if (len(world) != len(expected) or
@@ -153,18 +179,23 @@ def validate_source_fill(spec, native_members, graph):
             len({p[2] for p in points}) != 1 or
             not _close([p.z for p in world], [world[0].z] * len(world))):
         raise ValueError("Opaque fill source footprint changed")
-    loop = tuple(obj.data.polygons[0].vertices)
-    expected_loop = tuple(range(len(points)))
-    if (len(points) < 3 or len(loop) != len(points)
-            or not any(loop == sequence[start:] + sequence[:start]
-                       for sequence in (expected_loop, expected_loop[::-1])
-                       for start in range(len(points)))):
-        raise ValueError("Opaque fill polygon no longer owns the complete source loop")
-    area = math.fsum(world[a].x * world[b].y - world[b].x * world[a].y
-                     for a, b in zip(loop, loop[1:] + loop[:1], strict=True)) * .5
-    if not math.isfinite(area) or area == 0.0:
-        raise ValueError("Opaque fill polygon has no finite projected area")
-    if len(obj.data.materials) != 1 or obj.data.polygons[0].material_index != 0:
+    start = 0
+    for polygon, size in zip(obj.data.polygons, face_sizes, strict=True):
+        loop = tuple(polygon.vertices)
+        expected_loop = tuple(range(start, start + size))
+        start += size
+        if loop and expected_loop[0] in loop:
+            first = loop.index(expected_loop[0])
+            loop = loop[first:] + loop[:first]
+        if (size < 3 or loop not in (expected_loop, expected_loop[:1] + expected_loop[:0:-1])):
+            raise ValueError("Opaque fill polygon no longer owns the complete source loop")
+        area = math.fsum(world[a].x * world[b].y - world[b].x * world[a].y
+                         for a, b in zip(loop, loop[1:] + loop[:1], strict=True)) * .5
+        if not math.isfinite(area) or area == 0.0:
+            raise ValueError("Opaque fill polygon has no finite projected area")
+    if start != len(points):
+        raise ValueError("Opaque fill contains unowned vertices")
+    if len(obj.data.materials) != 1 or any(p.material_index != 0 for p in obj.data.polygons):
         raise ValueError("Opaque fill material ownership changed")
     expected_rgb = scene_linear_color(preview_color(tuple(spec["fill_rgb"]), spec["visual_style"]))
     material = obj.data.materials[0]

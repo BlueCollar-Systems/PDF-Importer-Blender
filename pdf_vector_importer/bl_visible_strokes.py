@@ -8,6 +8,7 @@ import math
 from .pdfcadcore.drawing_clips import (
     _axis_rectangle,
     _clip_contour,
+    _contours,
     _quad_corners,
     _rect,
 )
@@ -121,7 +122,7 @@ def _source_pens(page, fitz, candidates):
     return dev.pens if dev.index == len(strokes) else {}
 
 
-def _cut(row, box, pen):
+def _cut(row, box, pen, *, square=False):
     a, b, c, d, width = pen
     det = a * d - b * c
     if (
@@ -147,13 +148,17 @@ def _cut(row, box, pen):
         return row
     half = width / (2 * length)
     nx, ny = (-a * v + c * u) * half, (-b * v + d * u) * half
+    if square:
+        # A projecting cap extends by half a pen width along the source tangent.
+        tx, ty = (a*u + c*v)*half, (b*u + d*v)*half
+        x, y, xx, yy = x-tx, y-ty, xx+tx, yy+ty
     polygon = [
         (x + nx, y + ny),
         (xx + nx, yy + ny),
         (xx - nx, yy - ny),
         (x - nx, y - ny),
     ]
-    if all(box[0] <= px <= box[2] and box[1] <= py <= box[3] for px, py in polygon):
+    if not square and all(box[0] <= px <= box[2] and box[1] <= py <= box[3] for px, py in polygon):
         return row
     if box[0] >= box[2] or box[1] >= box[3]:
         return None
@@ -171,7 +176,7 @@ def _cut(row, box, pen):
     return dict(row, bcs_clipped_stroke_polygon=tuple(cut), bcs_stroke_clip_box=box)
 
 
-def _opaque_paints(page, fitz, candidates, log):
+def _opaque_paints(page, fitz, candidates, log, path_clip_depths=None):
     """Bind the renderer's unmasked, non-overprinting fills to source paint order."""
     api = fitz.mupdf
     fills = [(i, box) for i, (kind, box) in enumerate(log) if kind == "fill-path"]
@@ -184,11 +189,18 @@ def _opaque_paints(page, fitz, candidates, log):
             self.depth -= 1
 
         # A finished soft mask becomes a clip and stays active until pop_clip.
-        clip_path = clip_stroke_path = clip_text = clip_stroke_text = (
-            clip_image_mask
-        ) = enter
-        begin_mask = begin_group = begin_layer = enter
-        pop_clip = end_group = end_layer = leave
+        def clip_path(self, *args):
+            self.clips.append(True)
+
+        def other_clip(self, *args):
+            self.clips.append(False)
+
+        def pop_clip(self, *args):
+            self.clips.pop()
+
+        clip_stroke_path = clip_text = clip_stroke_text = clip_image_mask = begin_mask = other_clip
+        begin_group = begin_layer = enter
+        end_group = end_layer = leave
 
         def begin_tile(self, *args):
             self.enter()
@@ -202,7 +214,9 @@ def _opaque_paints(page, fitz, candidates, log):
             if self.depth or alpha != 1 or params.op or index >= len(fills):
                 return
             seq, logged = fills[index]
-            if seq not in candidates:
+            if seq not in candidates or not all(self.clips):
+                return
+            if len(self.clips) != (path_clip_depths or {}).get(seq, 0):
                 return
             bounds = api.ll_fz_bound_path(path, None, matrix)
             actual = (bounds.x0, bounds.y0, bounds.x1, bounds.y1)
@@ -215,6 +229,7 @@ def _opaque_paints(page, fitz, candidates, log):
     device = Device()
     device.depth = device.index = 0
     device.opaque = set()
+    device.clips = []
     for event in (
         "clip_path",
         "clip_stroke_path",
@@ -421,6 +436,57 @@ def _fill_box(row):
     return _axis_rectangle(points)
 
 
+def _clip_boxes(row):
+    """Disjoint strips of a simple rectilinear path, including re-entrant corners."""
+    if any(item[0] not in ("re", "qu", "l") for item in row["items"]):
+        raise ValueError("curved clip boundary")
+    contours, curved = _contours(row["items"])
+    if curved or len(contours) != 1:
+        raise ValueError("complex pattern clip")
+    points = contours[0]
+    edges = list(zip(points, points[1:] + points[:1], strict=True))
+    if len(edges) > 512 or any(x != u and y != v for (x, y), (u, v) in edges):
+        raise ValueError("non-rectilinear pattern clip")
+    levels = sorted({y for _, y in points})
+    boxes = []
+    for top, bottom in zip(levels, levels[1:], strict=False):
+        middle = (top + bottom) / 2
+        crossings = defaultdict(int)
+        for (x, y), (_, v) in edges:
+            if min(y, v) < middle < max(y, v):
+                crossings[x] += 1 if y < v else -1
+        winding = 0
+        left = None
+        for x, delta in sorted(crossings.items()):
+            winding += delta
+            inside = winding % 2 if row.get("even_odd") else winding
+            if inside and left is None:
+                left = x
+            elif not inside and left is not None:
+                boxes.append((left, top, x, bottom))
+                left = None
+    return boxes
+
+
+def _intersection(a, b):
+    return (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+
+
+def _sheet_cells(box, sheet):
+    def index(value, origin, extent):
+        return max(0, min(15, int((value - origin) * 16 / extent)))
+
+    for x in range(
+        index(box[0], sheet.x0, sheet.width),
+        index(box[2], sheet.x0, sheet.width) + 1,
+    ):
+        for y in range(
+            index(box[1], sheet.y0, sheet.height),
+            index(box[3], sheet.y0, sheet.height) + 1,
+        ):
+            yield x, y
+
+
 def visible_strokes(page, rows, fitz, partitioned_fills, *, map_dashes=True):
     candidates = {
         r["seqno"]: box
@@ -433,28 +499,11 @@ def visible_strokes(page, rows, fitz, partitioned_fills, *, map_dashes=True):
     opaque = _opaque_paints(page, fitz, candidates, log)
     if not opaque:
         return rows, []
-    # Index in sheet-relative cells so a long schedule does not scan every
-    # rectangle for every dimension. Out-of-page bounds share the edge cells.
     sheet = page.rect * page.derotation_matrix
-
-    def cells(box):
-        def index(value, origin, extent):
-            return max(0, min(15, int((value - origin) * 16 / extent)))
-
-        for x in range(
-            index(box[0], sheet.x0, sheet.width),
-            index(box[2], sheet.x0, sheet.width) + 1,
-        ):
-            for y in range(
-                index(box[1], sheet.y0, sheet.height),
-                index(box[3], sheet.y0, sheet.height) + 1,
-            ):
-                yield x, y
-
     grid = defaultdict(set)
     labels = set()
     for seq in opaque:
-        for cell in cells(candidates[seq]):
+        for cell in _sheet_cells(candidates[seq], sheet):
             grid[cell].add(seq)
         if (
             seq + 1 < len(log)
@@ -504,7 +553,7 @@ def visible_strokes(page, rows, fitz, partitioned_fills, *, map_dashes=True):
                 and bounds[3] >= sheet.y1
             )
         ):
-            nearby = set().union(*(grid.get(cell, ()) for cell in cells(bounds)))
+            nearby = set().union(*(grid.get(cell, ()) for cell in _sheet_cells(bounds, sheet)))
             covers = sorted(
                 s
                 for s in nearby
@@ -534,7 +583,7 @@ def visible_strokes(page, rows, fitz, partitioned_fills, *, map_dashes=True):
             result.append(row)
             continue
         bounds = _bounds(polygon) if polygon else tuple(row["rect"])
-        nearby = set().union(*(grid.get(cell, ()) for cell in cells(bounds)))
+        nearby = set().union(*(grid.get(cell, ()) for cell in _sheet_cells(bounds, sheet)))
         dashed_line = row.get("dashes") != "[] 0" and len(row["items"]) == 1
         covers = sorted(
             seq
@@ -576,6 +625,68 @@ def visible_strokes(page, rows, fitz, partitioned_fills, *, map_dashes=True):
     return result, changes
 
 
+def _square_pen_knockouts(page, rows, extended, fitz):
+    """Cut projecting-cap pens at later opaque rectilinear paint boundaries."""
+    pens = {row["seqno"]: row for row in rows if row.get("type") == "s"
+            and tuple(row.get("lineCap") or ()) == (2, 2, 2) and row.get("stroke_opacity") == 1
+            and row.get("dashes") == "[] 0" and not row.get("closePath")
+            and len(row["items"]) == 1 and row["items"][0][0] == "l"}
+    if not pens:
+        return rows
+    sheet = page.rect * page.derotation_matrix
+    first_pen = min(pens)
+    scopes, windows, covers, depths = [], {}, {}, {}
+    for row in extended:
+        scopes = scopes[:row["level"]]
+        if row["type"] in ("clip", "group"):
+            scopes.append(_clip_box(row) if row["type"] == "clip" else None)
+            continue
+        if None in scopes or len(scopes) != row["level"]:
+            continue
+        window = sheet
+        for box in scopes:
+            window = _intersection(window, box)
+        seq = row["seqno"]
+        if seq in pens:
+            windows[seq] = window
+        if row["type"] in ("fs", "f") and row["fill_opacity"] == 1 and seq > first_pen:
+            try:
+                boxes = _clip_boxes(row)
+            except ValueError:
+                continue
+            covers[seq] = [_intersection(b, window) for b in boxes if _overlap(b, window)]
+            depths[seq] = len(scopes)
+    if not covers or not windows:
+        return rows
+    log = page.get_bboxlog()
+    opaque = _opaque_paints(page, fitz, covers, log, depths)
+    grid = defaultdict(set)
+    for order in opaque:
+        for box in covers[order]:
+            for cell in _sheet_cells(box, sheet):
+                grid[cell].add((order, box))
+    if not grid:
+        return rows
+    actual = _source_pens(page, fitz, windows)
+    changed = {}
+    for seq, pen in actual.items():
+        stroke = _cut(pens[seq], windows[seq], pen, square=True)
+        if not stroke or "bcs_clipped_stroke_polygon" not in stroke:
+            continue
+        polygon = stroke["bcs_clipped_stroke_polygon"]
+        bounds = _bounds(polygon)
+        parts = [polygon]
+        nearby = set().union(*(grid.get(cell, ()) for cell in _sheet_cells(bounds, sheet)))
+        for order, box in sorted(nearby):
+            if order > seq and _overlap(bounds, box):
+                parts = [piece for part in parts for piece in _outside(part, box)]
+            if not parts or len(parts) > 1024:
+                break
+        if len(parts) <= 1024 and parts != [polygon]:
+            changed[seq] = [dict(stroke, bcs_visible_pen_parts=parts)] if parts else []
+    return [part for row in rows for part in changed.get(row.get("seqno"), [row])]
+
+
 def painted_rows(page, drawings, map_dashes, partitioned_fills):
     """Build editable geometry from the visible portions of source strokes.
 
@@ -593,11 +704,13 @@ def painted_rows(page, drawings, map_dashes, partitioned_fills):
     try:
         if page.parent.get_ocgs() or page.get_images():
             return drawings
+        extended = None
         if not any(row.get("type") == "s" and row.get("level", 0) for row in drawings):
             windows = {}
         else:
+            extended = page.get_drawings(extended=True)
             windows = stroke_windows(
-                page.get_drawings(extended=True),
+                extended,
                 tuple(page.rect * page.derotation_matrix),
             )
         pens = _source_pens(page, fitz, windows) if windows else {}
@@ -615,6 +728,8 @@ def painted_rows(page, drawings, map_dashes, partitioned_fills):
         painted, _ = visible_strokes(
             page, prepared, fitz, partitioned_fills, map_dashes=map_dashes
         )
+        if any(tuple(row.get("lineCap") or ()) == (2, 2, 2) for row in painted):
+            painted = _square_pen_knockouts(page, painted, extended or page.get_drawings(extended=True), fitz)
         result = []
         for row in painted:
             polygon = row.get("bcs_clipped_stroke_polygon")

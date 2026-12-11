@@ -162,3 +162,13 @@ def test_tilted_actual_world_plane_is_not_accepted_as_a_source_mask(monkeypatch)
     with pytest.raises(ValueError, match='footprint'):
         apply_fill_depths(collection, owned)
     assert all(row['object'].location.z == 0. for row in owned)
+
+
+def test_opaque_overlay_survives_an_indirect_overlap_with_translucent_paint():
+    records = [face('base', 4, (0., 0., 20., 20.)),
+               face('inset', 6, (2., 5., 3., 6.)),
+               face('glaze', 7, (10., 10., 12., 11.), opaque=False)]
+    depth = offsets(records)
+    assert depth['glaze'] == 0
+    assert depth['inset'] > depth['base']
+    assert depth['glaze'] > depth['base']

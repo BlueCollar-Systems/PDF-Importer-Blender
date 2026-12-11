@@ -319,10 +319,29 @@ def test_nurbs_circle_writes_all_points_without_a_default_origin() -> None:
     spline = next(iter(obj.data.splines))
     coords = _spline_coords(obj)
     assert len(coords) == 8
-    assert coords[0] == pytest.approx((0.3, 0.4, 0.0001))
+    assert coords[0] == pytest.approx((0.2, 0.45, 0.0001))
+    assert spline.use_bezier_u
+    assert [p.co[3] for p in spline.points] == pytest.approx([2 ** -0.5, 1.] * 4)
     assert all(abs(x) > 1e-9 or abs(y) > 1e-9 for x, y, _z in coords)
     assert spline.use_cyclic_u is True
     assert spline.order_u == 3
+
+
+def test_dashed_circle_uses_open_rational_arcs_with_source_phase_and_direction():
+    import math
+    builder = _reload_builder()
+    obj = builder._create_nurbs_circle(
+        "circle", (0., 0.), 20., _Collection32(), .1, object(), dash_pattern=[4., 2.],
+        dash_phase=1., source_points=[(0., 20.), (20., 0.), (0., -20.), (-20., 0.), (0., 20.)])
+    arcs = list(obj.data.splines)
+    assert len(arcs) == 22
+    assert all(s.use_endpoint_u and not s.use_cyclic_u for s in arcs)
+    a, b, c = [p.co for p in arcs[0].points]
+    assert a[:2] == pytest.approx((0., .020))
+    assert c[:2] == pytest.approx((.020*math.sin(3/20), .020*math.cos(3/20)))
+    # Independently evaluate a rational quadratic between the endpoints.
+    xy = [(a[i]+2*b[3]*b[i]+c[i])/(2+2*b[3]) for i in (0, 1)]
+    assert math.hypot(*xy) == pytest.approx(.020)
 
 
 def test_curve_bound_points_are_streamed_instead_of_materialized() -> None:
