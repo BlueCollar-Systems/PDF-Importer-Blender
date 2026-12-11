@@ -175,9 +175,9 @@ def _impossibility_proof_failures(
             failures.append("label_host_version_unbound")
         if evidence.get("capability") != "persistent_renderable_model_label":
             failures.append("label_capability_unbound")
-        for field in ("persistent", "model_scaled", "renderable"):
-            if evidence.get(field) is not False:
-                failures.append(f"label_{field}_absence_unproven")
+        for capability in ("persistent", "model_scaled", "renderable"):
+            if evidence.get(capability) is not False:
+                failures.append(f"label_{capability}_absence_unproven")
         return failures
 
     if reason == 'source_outline_topology_unavailable_for_item':
