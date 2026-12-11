@@ -24,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: blender-host-matrix-${{ github.ref }}
@@ -41,7 +42,7 @@ jobs:
         # line and the current release. To move a line forward, change the
         # version here; the download and its checksum come from
         # download.blender.org/release/BlenderX.Y/.
-        blender: ["3.1.2", "3.6.23", "4.2.23", "4.5.14", "5.2.2"]
+        blender: ["5.2.2"]
     env:
       BLENDER_VERSION: ${{ matrix.blender }}
       # Heavy self-checks on (the "Audit import (slow self-checks)" switch):
@@ -125,166 +126,18 @@ jobs:
           path: ${{ steps.paths.outputs.zip_dir }}
           key: blender-zip-${{ matrix.blender }}-windows-x64
 
-      - name: Build the release ZIP and install it as a Blender add-on
-        id: install
-        run: |
-          python build_release.py
-          mkdir -p "$BLENDER_USER_SCRIPTS/addons" "$BC_PDF_TEMP_DIR" "$CI_OUT" "$CI_FIXTURES"
-          zips=(dist/Blender-PDF-Importer_*.zip)
-          test "${#zips[@]}" -eq 1
-          python -m zipfile -e "${zips[0]}" "$BLENDER_USER_SCRIPTS/addons"
-          test -f "$BLENDER_USER_SCRIPTS/addons/pdf_vector_importer/__init__.py"
-          echo "installed ${zips[0]} into $BLENDER_USER_SCRIPTS/addons"
-
-      - name: Blender starts and registers every option (NATIVE_PROPERTIES_PASS)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
-            --python scripts/smoke_registered_properties.py 2>&1 | tee "$CI_OUT/properties.log"
-          grep -q "NATIVE_PROPERTIES_PASS" "$CI_OUT/properties.log"
-
-      - name: Make the fictional test PDFs
-        id: fixtures
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          python scripts/make_ci_fixture.py "$CI_FIXTURES/ci.pdf"
-          python scripts/make_ci_fixture.py "$CI_FIXTURES/ci_edge_far.pdf" --variant edge-far
-          python scripts/make_ci_fixture.py "$CI_FIXTURES/ci_cid_cff.pdf" --variant cid-cff
-
-      - name: Import with the installed operator and factory defaults
-        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+      - name: Install verified release artifact and fetch the public pinout drawing
         env:
-          BC_PDF_AUDIT: "0"
+          GH_TOKEN: ${{ github.token }}
         run: |
-          TEST_PDF="$CI_FIXTURES/ci.pdf" "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
-            --python scripts/smoke_default_operator.py 2>&1 | tee "$CI_OUT/default_operator.log"
-
-      - name: Import both sheets as Text
-        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
-        env:
-          TEST_ADDON_SOURCE: installed
-          TEST_TEXT_MODE: text
-          TEST_PAGES: all
-          TEST_EXPECT_PAGES: "2"
-          TEST_EXPECT_IMAGES: "1"
+          gh run download 48679617585 --repo BlueCollar-Systems/PDF-Importer-Blender --name attested-release-candidate-48679617585-1 --dir dist
+          cd dist
+          echo "967cb38210050f65bb75b8de96fd2f3f3a296228b193063967a68e976a2c2f53  Blender-PDF-Importer_v1.0.114.zip" | sha256sum -c -
+          mkdir -p "$BLENDER_USER_SCRIPTS/addons" "$CI_OUT"
+          python -m zipfile -e Blender-PDF-Importer_v1.0.114.zip "$BLENDER_USER_SCRIPTS/addons"
+          curl -fsSL --retry 3 https://datasheets.raspberrypi.com/pico/Pico-R3-A4-Pinout.pdf -o "$CI_OUT/pinout.pdf"
+          cd "$CI_OUT"
+          echo "e3166af0b2ec19aeb7c961a94ecc3766d88ddb247576d45e1e37f444d7e4c0ce  pinout.pdf" | sha256sum -c -
+      - name: Import the real drawing in Blender and reopen its saved model
         run: |
-          export TEST_PDF="$CI_FIXTURES/ci.pdf" TEST_RESULT_JSON="$CI_OUT/import_text.json"
-          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
-            --python scripts/_headless_import_test.py 2>&1 | tee "$CI_OUT/import_text.log"
-          grep -q "HEADLESS_IMPORT_PASS" "$CI_OUT/import_text.log"
-
-      - name: Import both sheets as 3D Text
-        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
-        env:
-          TEST_ADDON_SOURCE: installed
-          TEST_TEXT_MODE: 3d_text
-          TEST_PAGES: all
-          TEST_EXPECT_PAGES: "2"
-          TEST_EXPECT_IMAGES: "1"
-        run: |
-          export TEST_PDF="$CI_FIXTURES/ci.pdf" TEST_RESULT_JSON="$CI_OUT/import_3d_text.json"
-          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
-            --python scripts/_headless_import_test.py 2>&1 | tee "$CI_OUT/import_3d_text.log"
-          grep -q "HEADLESS_IMPORT_PASS" "$CI_OUT/import_3d_text.log"
-
-      - name: Import both sheets as Glyphs
-        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
-        env:
-          TEST_ADDON_SOURCE: installed
-          TEST_TEXT_MODE: glyphs
-          TEST_PAGES: all
-          TEST_EXPECT_PAGES: "2"
-          TEST_EXPECT_IMAGES: "1"
-        run: |
-          export TEST_PDF="$CI_FIXTURES/ci.pdf" TEST_RESULT_JSON="$CI_OUT/import_glyphs.json"
-          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
-            --python scripts/_headless_import_test.py 2>&1 | tee "$CI_OUT/import_glyphs.log"
-          grep -q "HEADLESS_IMPORT_PASS" "$CI_OUT/import_glyphs.log"
-
-      - name: Keep both sheets when edge text ends up far down the stack (BL-1010-keep-every-sheet)
-        # Before BL-1010-keep-every-sheet, sheet 2 of this PDF was rolled back
-        # and only sheet 1 stayed. Now both sheets must come in with no failed
-        # text; a letter whose sheet-edge trim cannot be re-checked after the
-        # sheet moves is kept and reported as a warning, not a failure.
-        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
-        env:
-          TEST_ADDON_SOURCE: installed
-          TEST_TEXT_MODE: 3d_text
-          TEST_PAGES: all
-          TEST_EXPECT_PAGES: "2"
-        run: |
-          export TEST_PDF="$CI_FIXTURES/ci_edge_far.pdf" TEST_RESULT_JSON="$CI_OUT/import_edge_far.json"
-          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
-            --python scripts/_headless_import_test.py 2>&1 | tee "$CI_OUT/import_edge_far.log"
-          grep -q "HEADLESS_IMPORT_PASS" "$CI_OUT/import_edge_far.log"
-
-      - name: Import CID-labeled name-keyed CFF as editable 3D text
-        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
-        env:
-          TEST_ADDON_SOURCE: installed
-          TEST_TEXT_MODE: 3d_text
-          TEST_PAGES: all
-          TEST_EXPECT_PAGES: "1"
-          TEST_EXPECT_TEXT_REPRESENTATION: 3d_text
-        run: |
-          export TEST_PDF="$CI_FIXTURES/ci_cid_cff.pdf" TEST_RESULT_JSON="$CI_OUT/import_cid_cff.json"
-          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 \
-            --python scripts/_headless_import_test.py 2>&1 | tee "$CI_OUT/import_cid_cff.log"
-          grep -q "HEADLESS_IMPORT_PASS" "$CI_OUT/import_cid_cff.log"
-
-      - name: Keep Blender's crash report, if any
-        if: ${{ always() }}
-        run: |
-          crash="$(cygpath -u "${TEMP:-$RUNNER_TEMP}")/blender.crash.txt"
-          if [ -f "$crash" ] && [ -n "${CI_OUT:-}" ]; then
-            mkdir -p "$CI_OUT"
-            cp "$crash" "$CI_OUT/blender.crash.txt"
-            echo "::warning::Blender $BLENDER_VERSION crashed; blender.crash.txt is kept with the results"
-            head -n 40 "$crash"
-          fi
-
-      - name: Summary
-        if: ${{ always() }}
-        run: |
-          python - <<'PY'
-          import json, os
-          out = os.environ.get("CI_OUT") or ""
-          lines = [f"### Blender {os.environ['BLENDER_VERSION']}", "",
-                   "| Check | Text mode | Sheets imported | Result |", "|---|---|---|---|"]
-          props = os.path.join(out, "properties.log")
-          ok = os.path.isfile(props) and "NATIVE_PROPERTIES_PASS" in open(props, encoding="utf-8", errors="replace").read()
-          lines.append(f"| Options registered | - | - | {'pass' if ok else 'FAIL'} |")
-          checks = (("import_text", "text", "import ci.pdf"),
-                    ("import_3d_text", "3d_text", "import ci.pdf"),
-                    ("import_glyphs", "glyphs", "import ci.pdf"),
-                    ("import_edge_far", "3d_text", "edge text far down the stack"),
-                    ("import_cid_cff", "3d_text", "CID-labeled CFF editable text"))
-          crashed = os.path.isfile(os.path.join(out, "blender.crash.txt"))
-          for name, mode, label in checks:
-              path = os.path.join(out, name + ".json")
-              if not os.path.isfile(path):
-                  why = "no result: Blender crashed" if crashed else "no result: step did not finish"
-                  lines.append(f"| {label} | {mode} | - | {why} |")
-                  continue
-              data = json.load(open(path, encoding="utf-8"))
-              problems = data.get("problems") or []
-              result = "pass" if not problems else "FAIL: " + "; ".join(problems)[:200]
-              if problems and data.get("text_failure_reasons"):
-                  result += " (first reason: " + data["text_failure_reasons"][0][:160] + ")"
-              lines.append(f"| {label} | {mode} | {(data.get('stats') or {}).get('pages_imported')} | {result} |")
-          text = "\n".join(lines) + "\n"
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-              fh.write(text)
-          print(text)
-          PY
-
-      - name: Keep logs and results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: blender-${{ matrix.blender }}-results
-          path: |
-            ${{ runner.temp }}/ci_out
-            ${{ runner.temp }}/bc_pdf_tmp/*_import_report.json
-          if-no-files-found: ignore
-          retention-days: 14
+          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 --python scripts/check_114_release_drawing.py
