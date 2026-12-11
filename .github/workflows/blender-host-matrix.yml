@@ -149,6 +149,8 @@ jobs:
           curl -fsSL --retry 3 https://datasheets.raspberrypi.com/pico/Pico-R3-A4-Pinout.pdf -o "$CI_OUT/pinout.pdf"
           cd "$CI_OUT"
           echo "e3166af0b2ec19aeb7c961a94ecc3766d88ddb247576d45e1e37f444d7e4c0ce  pinout.pdf" | sha256sum -c -
+          curl -fsSL --retry 3 https://docs.arduino.cc/resources/datasheets/A000066-datasheet.pdf -o uno.pdf
+          echo "0d8b20345f6d13ebe701dd5f5d453cb886eea8cc02454ed03823a02a82c95d95  uno.pdf" | sha256sum -c -
       - name: Import the real drawing in Blender and reopen its saved model
         run: |
           "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 --python scripts/check_114_release_drawing.py
