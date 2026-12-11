@@ -132,6 +132,39 @@ def test_nonzero_same_winding_inner_boundary_is_removed_but_nested_island_is_kep
     assert len(nonzero_fill_contours([outer[::-1], inner, island[::-1]])) == 3
 
 
+def test_directed_cubic_and_isolated_rectangle_do_not_need_an_svg_match():
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=100, height=100)
+        xref = doc.get_new_xref()
+        doc.update_object(xref, "<<>>")
+        doc.update_stream(xref, b"10 10 m 30 5 65 5 80 10 c 75 80 l 15 80 l h "
+                          b"30 30 m 35 50 l 60 50 l 65 30 l h 90 10 5 10 re f")
+        page.set_contents(xref)
+        assert page.get_pixmap().pixel(45, 60) == (255, 255, 255)
+        data = extract_page(page, 1, detect_arcs=False)
+    cache = {}
+    grouped = grouped_fill_primitives(data, topology_cache=cache)
+    directed = cache["pdf-fill:0:directed"]
+    assert directed == (True, True, False)
+    assert len(nonzero_fill_contours([p.points for p in grouped], directed_contours=directed)) == 3
+
+
+def test_unknown_nested_rectangle_still_requires_independent_winding_proof():
+    outer = [(0, 0), (8, 0), (8, 8), (0, 8)]
+    inner = [(2, 2), (4, 2), (4, 4), (2, 4)]
+    with pytest.raises(ValueError, match="unproven source contour winding"):
+        nonzero_fill_contours([outer, inner], directed_contours=[True, False])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_exact_retrace_at_contour_seam_retains_the_ink(reverse):
+    ring = [(0, 0), (4, 0), (4, 4), (1, 4), (1, 0)]
+    if reverse:
+        ring.reverse()
+    selected, = nonzero_fill_contours([ring], directed_contours=[True])
+    assert set(selected) == {(4, 0), (4, 4), (1, 4), (1, 0)}
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("start", range(4))
 def test_original_svg_winding_survives_all_rectangle_start_and_direction_rotations(reverse, start):

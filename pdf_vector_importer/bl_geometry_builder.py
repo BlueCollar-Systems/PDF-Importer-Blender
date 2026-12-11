@@ -1271,6 +1271,10 @@ def build_page(
             if not make_faces:
                 continue
             members = clip_groups[group_id]
+            if group_id.startswith("pdf-fill:"):
+                # The extractor assigns IDs in source contour order. Its arc
+                # detection pass can reorder primitives of different lengths.
+                members = sorted(members, key=lambda member: member.id)
             obj = None
             try:
                 if any(p.fill_color != prim.fill_color or p.clip_fill_even_odd != prim.clip_fill_even_odd for p in members):
@@ -1288,9 +1292,9 @@ def build_page(
                         if not prim.clip_fill_even_odd:
                             windings = topology_cache.get(group_id+":winding")
                             if windings is None:
-                                raise ValueError("Nonzero fill has unproven source contour winding; "
-                                                 "original source paths retained")
-                            winding_args["source_windings"] = windings
+                                winding_args["directed_contours"] = topology_cache[group_id+":directed"]
+                            else:
+                                winding_args["source_windings"] = windings
                         fill_contours = topology(
                             [p.points for p in members], progress_callback=_topology_checkpoint,
                             **winding_args, **topology_limits)
@@ -1304,8 +1308,12 @@ def build_page(
                     obj["bcs_ordinary_pdf_fill"] = True
                     obj["pdf_source_fill_rule"] = "evenodd" if prim.clip_fill_even_odd else "nonzero"
                     if not prim.clip_fill_even_odd:
-                        obj["pdf_source_winding_proof"] = "unique_directed_source_svg"
-                    if len(fill_contours) != len(members):
+                        obj["pdf_source_winding_proof"] = (
+                            "unique_directed_source_svg" if topology_cache[group_id+":winding"] is not None
+                            else "source_path_segments")
+                    if (len(fill_contours) != len(members)
+                            or sum(map(len, fill_contours)) != sum(
+                                len(p.points) - int(p.points[0] == p.points[-1]) for p in members)):
                         import json
 
                         obj["pdf_original_fill_contours_mm"] = json.dumps([p.points for p in members])

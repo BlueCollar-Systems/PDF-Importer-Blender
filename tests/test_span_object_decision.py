@@ -5,6 +5,8 @@ embedded generated font, so the checks run on every platform.
 """
 from __future__ import annotations
 
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 import sys
 import types
@@ -130,6 +132,71 @@ def test_plain_tj_follows_the_fonts_own_widths(tmp_path, font_file):
     )
     assert decision is True, reason
     assert "own widths" in reason
+
+
+@pytest.mark.parametrize("case", ["horizontal", "rotated", "shifted_component",
+                                  "unrelated_actualtext", "duplicate_paint"])
+def test_actualtext_composite_ligature_binds_only_its_proven_letters(font_file, case):
+    with TTFont(font_file) as font:
+        cmap = font.getBestCmap()
+        first, second = (cmap[ord(c)] for c in "fi")
+        first_width = font["hmtx"][first][0]
+        upm = font["head"].unitsPerEm
+        pen = TTGlyphPen(font.getGlyphSet())
+        pen.addComponent(first, (1, 0, 0, 1, 0, 0))
+        pen.addComponent(second, (1, 0, 0, 1, first_width + int(case == "shifted_component"), 0))
+        font.setGlyphOrder([*font.getGlyphOrder(), "fi"])
+        font["glyf"]["fi"] = pen.glyph()
+        font["hmtx"]["fi"] = (first_width + font["hmtx"][second][0], 60)
+        for table in font["cmap"].tables:
+            if table.isUnicode():
+                table.cmap[0xFB01] = "fi"
+        gid = font.getGlyphID("fi")
+        component_ids = [font.getGlyphID(name) for name in (first, second)]
+        tail = font.getGlyphID(cmap[ord("t")])
+        program = BytesIO()
+        font.save(program)
+
+    with fitz.open() as document:
+        page = document.new_page(width=200, height=200)
+        page.insert_font(fontname="F1", fontbuffer=program.getvalue())
+        page.insert_text((30, 60), "t", fontname="F1")
+        matrix = "0 1 -1 0" if case == "rotated" else "1 0 0 1"
+        spelling = "fl" if case == "unrelated_actualtext" else "fi"
+        stream = (f"BT /F1 20 Tf {matrix} 30 100 Tm /Span <</ActualText ({spelling})>> BDC "
+                  f"<{gid:04x}> Tj EMC <{tail:04x}> Tj ET\n")
+        if case == "duplicate_paint":
+            stream += f"BT /F1 20 Tf 1 0 0 1 30 100 Tm <{gid:04x}> Tj ET\n"
+        document.update_stream(page.get_contents()[0], stream.encode("ascii"))
+        painted = page.get_texttrace()[0]["chars"][0]
+        assert painted[:2] == (0xFB01, gid)
+        item = extract_page(page, 1).text_items[0]
+
+    assert item.text == spelling + "t"
+    if case not in {"horizontal", "rotated"}:
+        assert item.font_asset is None
+        assert item.font_failure.reason == "incomplete_source_font_character_binding"
+        assert all(c.source_composite_glyph_id is None for c in item.source_char_layout)
+        return
+    assert item.font_failure is None
+    assert item.font_asset.source_sha256 == sha256(program.getvalue()).hexdigest()
+    f, i, t = item.source_char_layout
+    assert [f.glyph_id, i.glyph_id] == component_ids
+    assert f.source_composite_glyph_id == i.source_composite_glyph_id == gid
+    assert f.source_glyph_trace_codepoint == i.source_glyph_trace_codepoint == 0xFB01
+    assert t.glyph_id == tail and t.source_composite_glyph_id is None
+    assert all(c.source_font_binding_verified
+               and c.source_font_program_sha256 == item.font_asset.source_sha256
+               for c in item.source_char_layout)
+    x, y = painted[2]
+    advance = first_width * 20 / upm
+    assert f.source_origin_pdf == (x, y)
+    expected = (x, y - advance) if case == "rotated" else (x + advance, y)
+    assert i.source_origin_pdf == pytest.approx(expected)
+    assert f.source_quad_pdf[1] == i.source_quad_pdf[0]
+    decision, reason = bl_text_builder.span_uses_natural_advances(item, host_applies_font_kerning=False)
+    assert decision, reason
+    assert bl_text_builder._span_object_text_item(item).text == "fit"
 
 
 def test_letter_spacing_keeps_one_object_per_letter(tmp_path, font_file):

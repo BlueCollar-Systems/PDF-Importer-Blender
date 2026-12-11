@@ -94,6 +94,9 @@ class TextCharLayout:
     source_glyph_trace_codepoint: Optional[int] = None
     source_stext_flags: Optional[int] = None
     source_synthetic_spacing: bool = False
+    # For ActualText expanded from one painted composite, glyph_id is the
+    # component drawn here and this is the parent recorded by the page trace.
+    source_composite_glyph_id: Optional[int] = None
 
 
 @dataclass

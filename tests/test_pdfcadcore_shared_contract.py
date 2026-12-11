@@ -43,7 +43,7 @@ def _sha256(path: Path) -> str:
 def test_text_truth_model_preserves_every_cross_host_field() -> None:
     primitives = _module("primitives")
 
-    assert [field.name for field in fields(primitives.TextCharLayout)] == [
+    expected_fields = [
         "text",
         "glyph_id",
         "source_origin_pdf",
@@ -64,6 +64,9 @@ def test_text_truth_model_preserves_every_cross_host_field() -> None:
         "source_stext_flags",
         "source_synthetic_spacing",
     ]
+    if pdfcadcore_sync_check.detect_local_repo() == "BL":
+        expected_fields.append("source_composite_glyph_id")
+    assert [field.name for field in fields(primitives.TextCharLayout)] == expected_fields
     normalized_fields = {field.name for field in fields(primitives.NormalizedText)}
     assert {
         "source_bbox_pdf",

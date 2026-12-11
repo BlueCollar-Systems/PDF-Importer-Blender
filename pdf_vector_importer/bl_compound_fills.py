@@ -7,6 +7,7 @@ keeps the extracted vertices and the caller's PageData unchanged.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import replace
 from fractions import Fraction
 import math
@@ -84,6 +85,7 @@ def grouped_fill_primitives(page_data, *, progress_callback=None, limits=None, t
         group_id = f"pdf-fill:{order}"
         if not row["even_odd"] and topology_cache is not None:
             topology_cache[group_id+":winding"] = (nonzero_windings or {}).get(order)
+            topology_cache[group_id+":directed"] = tuple(c.directed for c in contours)
         if len(members) == 1:
             # Keep ordinary simple polygons on their existing owned-face route.
             # A lone bow-tie is still an even-odd paint operation: its signed
@@ -360,7 +362,43 @@ def bind_nonzero_windings(page_data, svg, *, progress_callback=None, **limits):
             if candidate_owners[candidate] == source_owners[seq] == 1}
 
 
-def nonzero_fill_contours(contours, *, progress_callback=None, source_windings=None, **limits):
+def _without_retraces(contour, budget):
+    """Cancel exact adjacent backtracking, including across a closed path's seam."""
+    def reverses(a, b, c):
+        if not (min(a[0], c[0]) <= b[0] <= max(a[0], c[0])
+                and min(a[1], c[1]) <= b[1] <= max(a[1], c[1])):
+            if a[0] == b[0] == c[0] or a[1] == b[1] == c[1]:
+                return True
+            return ((Fraction(b[0])-Fraction(a[0])) * (Fraction(c[1])-Fraction(a[1]))
+                    == (Fraction(b[1])-Fraction(a[1])) * (Fraction(c[0])-Fraction(a[0])))
+        return False
+
+    ring = deque()
+    for point in contour:
+        budget.charge("work")
+        point = tuple(float(v) for v in point)
+        if len(point) != 2 or not all(map(math.isfinite, point)):
+            raise ValueError("Ordinary compound fill contains non-finite source coordinates")
+        while len(ring) >= 2 and reverses(ring[-2], ring[-1], point):
+            ring.pop()
+        if not ring or ring[-1] != point:
+            ring.append(point)
+    if len(ring) > 1 and ring[-1] == ring[0]:
+        ring.pop()
+    while len(ring) >= 3:
+        if reverses(ring[-1], ring[0], ring[1]):
+            ring.popleft()
+        elif reverses(ring[-2], ring[-1], ring[0]):
+            ring.pop()
+        else:
+            break
+        if ring[-1] == ring[0]:
+            ring.pop()
+    return list(ring)
+
+
+def nonzero_fill_contours(contours, *, progress_callback=None, source_windings=None,
+                          directed_contours=None, **limits):
     """Keep exactly the zero/nonzero winding boundaries of simple nested loops.
 
     A same-winding nested contour changes winding from one to two and paints no
@@ -371,9 +409,11 @@ def nonzero_fill_contours(contours, *, progress_callback=None, source_windings=N
     from .bl_round_strokes import _PaintBoundsIndex
 
     budget = _TopologyBudget(progress_callback, **limits)
-    simple = split_self_crossing_contours(contours, _budget=budget)
-    source = [[tuple(float(v) for v in p) for p in ring] for ring in contours]
-    source = [ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring for ring in source]
+    original_points = sum(map(len, contours))
+    if original_points > budget.budgets["points"]:
+        budget.charge("points", original_points)
+    source = [_without_retraces(ring, budget) for ring in contours]
+    simple = split_self_crossing_contours(source, _budget=budget)
     if sorted(map(tuple, simple)) != sorted(map(tuple, source)):
         raise ValueError("Nonzero self-crossing source fill requires a winding-aware arrangement")
     rings = [list(ring) for ring in simple]
@@ -424,6 +464,18 @@ def nonzero_fill_contours(contours, *, progress_callback=None, source_windings=N
         return winding != 0
 
     loop_index = _PaintBoundsIndex([("loop", box) for box in bounds])
+    if source_windings is None and directed_contours is not None:
+        if len(directed_contours) != len(source):
+            raise ValueError("Nonzero fill lost a source contour direction")
+        known = dict(zip(map(tuple, source), directed_contours, strict=True))
+        for i, ring in enumerate(rings):
+            if not known[tuple(ring)]:
+                # A normalized rectangle or quad has lost its direction. Only
+                # isolated ones paint the same region for both possible signs.
+                for candidate in loop_index.candidates(bounds[i]):
+                    budget.charge("candidates")
+                    if candidate != i:
+                        raise ValueError("Nonzero fill has unproven source contour winding")
     parents = []
     for current, ring in enumerate(rings):
         possible = []

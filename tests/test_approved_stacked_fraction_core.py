@@ -48,8 +48,10 @@ from pdfcadcore import primitive_extractor  # noqa: E402
 # fields are kept beside those filters. Fraction predicates, scale, and
 # source-character proofs are unchanged.
 # Rotated neighboring dimensions must retain separate integer and fraction runs.
+# Verified component cells expand an embedded composite ligature into editable
+# letters without altering fraction recognition or unbound character placement.
 REVIEWED_COMBINED_SUCCESSOR_SHA256 = (
-    "29f2af899ec5d028a03ec7d50004c80e033607ebe2600d9030c40de246f6f8ca"
+    "508d0fd01533aa2ec6a8d2c290502cc2d23743449acab7ea2d6efa1f3804c3d4"
 )
 
 
