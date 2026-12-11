@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   blender:
-    name: Blender ${{ matrix.blender }}
+    name: Blender ${{ matrix.blender }} ${{ matrix.addon }}
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -43,6 +43,7 @@ jobs:
         # version here; the download and its checksum come from
         # download.blender.org/release/BlenderX.Y/.
         blender: ["5.2.2"]
+        addon: ["release-candidate", "published-baseline"]
     env:
       BLENDER_VERSION: ${{ matrix.blender }}
       # Heavy self-checks on (the "Audit import (slow self-checks)" switch):
@@ -129,12 +130,22 @@ jobs:
       - name: Install verified release artifact and fetch the public pinout drawing
         env:
           GH_TOKEN: ${{ github.token }}
+          TEST_BUILD: ${{ matrix.addon }}
         run: |
-          gh run download 48679617585 --repo BlueCollar-Systems/PDF-Importer-Blender --name attested-release-candidate-48679617585-1 --dir dist
+          mkdir -p dist
           cd dist
-          echo "967cb38210050f65bb75b8de96fd2f3f3a296228b193063967a68e976a2c2f53  Blender-PDF-Importer_v1.0.114.zip" | sha256sum -c -
+          if [[ "$TEST_BUILD" == "release-candidate" ]]; then
+            gh run download 48679617585 --repo BlueCollar-Systems/PDF-Importer-Blender --name attested-release-candidate-48679617585-1
+            archive=Blender-PDF-Importer_v1.0.114.zip
+            expected=967cb38210050f65bb75b8de96fd2f3f3a296228b193063967a68e976a2c2f53
+          else
+            archive=Blender-PDF-Importer_v1.0.113.zip
+            gh release download v1.0.113 --repo BlueCollar-Systems/PDF-Importer-Blender -p "$archive"
+            expected=63368c50ef9869c235704521935426199572b4130a7eebbac122c916c1c1d352
+          fi
+          echo "$expected  $archive" | sha256sum -c -
           mkdir -p "$BLENDER_USER_SCRIPTS/addons" "$CI_OUT"
-          python -m zipfile -e Blender-PDF-Importer_v1.0.114.zip "$BLENDER_USER_SCRIPTS/addons"
+          python -m zipfile -e "$archive" "$BLENDER_USER_SCRIPTS/addons"
           curl -fsSL --retry 3 https://datasheets.raspberrypi.com/pico/Pico-R3-A4-Pinout.pdf -o "$CI_OUT/pinout.pdf"
           cd "$CI_OUT"
           echo "e3166af0b2ec19aeb7c961a94ecc3766d88ddb247576d45e1e37f444d7e4c0ce  pinout.pdf" | sha256sum -c -
