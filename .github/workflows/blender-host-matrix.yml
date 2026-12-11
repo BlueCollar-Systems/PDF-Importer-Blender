@@ -151,6 +151,8 @@ jobs:
           echo "e3166af0b2ec19aeb7c961a94ecc3766d88ddb247576d45e1e37f444d7e4c0ce  pinout.pdf" | sha256sum -c -
           curl -fsSL --retry 3 https://docs.arduino.cc/resources/datasheets/A000066-datasheet.pdf -o uno.pdf
           echo "0d8b20345f6d13ebe701dd5f5d453cb886eea8cc02454ed03823a02a82c95d95  uno.pdf" | sha256sum -c -
-      - name: Import the real drawing in Blender and reopen its saved model
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/pedalboard/pedalboard-case/1095af6b183c962c35de7cedf571c9e374d710b5/generated/side-panel-template.pdf -o side-panel-template.pdf
+          echo "544001af73cd11fbae52e7695f2b49fb2613fe3e1fd794a29f641a5567a62226  side-panel-template.pdf" | sha256sum -c -
+      - name: Import and verify the full-size drilling template
         run: |
-          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 --python scripts/check_114_release_drawing.py
+          "$BLENDER_EXE" -b --factory-startup --python-exit-code 1 --python scripts/check_drill_template.py
