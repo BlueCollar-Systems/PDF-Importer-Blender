@@ -5,7 +5,15 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .pdfcadcore.drawing_clips import _clip_contour, _contours
+from .pdfcadcore.drawing_clips import (
+    _clip_contour,
+    _contours,
+    _convex_clip_sign,
+    _cut_exact_convex_loop,
+    _exact_clip_area,
+    _exact_clip_point,
+    _exact_linear_loop,
+)
 from .bl_visible_strokes import _bounds, _clip_boxes, _intersection, _overlap
 
 
@@ -236,16 +244,51 @@ def _corners(box):
 
 
 def _clip_windows(boxes, scopes):
+    """Keep disjoint rectangular windows and the exact sloping cuts within them."""
+    cuts = []
+    edges = 0
     for scope in scopes:
         if scope["type"] != "clip":
             raise ValueError("pattern in compositing group")
-        strips = _clip_boxes(scope)
+        try:
+            strips = _clip_boxes(scope)
+        except ValueError as exc:
+            # A single convex path can trim a cell without splitting its face
+            # or adding seams to wire output. Never substitute its bounding box.
+            if any(item[0] not in ("l", "qu") for item in scope["items"]):
+                raise
+            loop = _exact_linear_loop(scope["items"], clip=True)
+            edges += len(loop)
+            if edges * edges > 100_000:
+                raise ValueError("pattern clip exceeds intersection budget") from exc
+            cuts.append((loop, _convex_clip_sign(loop)))
+            strips = [tuple(map(float, _bounds(loop)))]
         if len(boxes) * len(strips) > 100_000:
             raise ValueError("pattern clip exceeds intersection budget")
         boxes = [
             _intersection(a, b) for b in strips for a in boxes if _overlap(a, b)
         ]
-    return boxes
+    return boxes, cuts
+
+
+def _clip_face(points, window, cuts):
+    face = _clip_contour(points, window)
+    if not face or not cuts:
+        return face
+    exact = [_exact_clip_point(p) for p in face]
+    for loop, sign in cuts:
+        exact = _cut_exact_convex_loop(exact, loop, sign)
+        if len(exact) < 3:
+            return []
+    if not _exact_clip_area(exact):
+        return []
+    return [(float(x), float(y)) for x, y in exact]
+
+
+def _clip_work(polygons, cuts):
+    # Each supporting edge can add at most one vertex to a convex face.
+    edges = sum(len(loop) for loop, _ in cuts)
+    return sum((len(p) + edges) * (1 + edges) for p in polygons)
 
 
 def _expand(span, rows, ancestry, sheet):
@@ -263,7 +306,7 @@ def _expand(span, rows, ancestry, sheet):
     scopes = ancestry.get(span.start, ())[: span.page_depth]
     if len(scopes) != span.page_depth:
         raise ValueError("unverified outer pattern clip")
-    boxes = _clip_windows([sheet], scopes)
+    boxes, page_cuts = _clip_windows([sheet], scopes)
     if not rows or sum(len(row["type"]) for row in rows) != span.stop - span.start:
         raise ValueError("non-vector pattern cell")
     sx, sy = abs(dx), abs(dy)
@@ -285,18 +328,19 @@ def _expand(span, rows, ancestry, sheet):
         local = stack[span.page_depth :]
         if local:
             template = _bounds(_transform(_corners(cell), matrix))
-            windows = _clip_windows([template], local)
-            work += len(windows) * sum(map(len, polygons))
+            windows, cell_cuts = _clip_windows([template], local)
+            work += len(windows) * _clip_work(polygons, cell_cuts)
             if work > 1_000_000:
                 raise ValueError("pattern expansion exceeds vertex budget")
             polygons = [
                 cut
                 for p in polygons
                 for window in windows
-                if (cut := _clip_contour(p, window))
+                if (cut := _clip_face(p, window, cell_cuts))
             ]
         pieces = [_clip_contour(_transform(p, inverse), cell) for p in polygons]
         pieces = [(p, _bounds(p)) for p in pieces if p]
+        cell_work = _clip_work((p for p, _ in pieces), page_cuts)
         faces = []
         for clip in boxes:
             bounds = _bounds(_transform(_corners(clip), inverse))
@@ -311,7 +355,7 @@ def _expand(span, rows, ancestry, sheet):
                 math.floor((box[1] - cell[3]) / sy) + 1,
                 math.ceil((box[3] - cell[1]) / sy),
             )
-            work += len(xs) * len(ys) * sum(len(p) for p, _ in pieces)
+            work += len(xs) * len(ys) * cell_work
             if work > 1_000_000:
                 raise ValueError("pattern expansion exceeds vertex budget")
             for i in xs:
@@ -325,7 +369,7 @@ def _expand(span, rows, ancestry, sheet):
                                 painted = _transform(
                                     [(x + tx, y + ty) for x, y in cut], matrix
                                 )
-                                clipped = _clip_contour(painted, clip)
+                                clipped = _clip_face(painted, clip, page_cuts)
                                 if clipped:
                                     faces.append(clipped)
         if faces:

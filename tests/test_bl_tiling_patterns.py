@@ -1,4 +1,4 @@
-"""Paint a generated tile into a stepped clip and check its actual visible faces."""
+"""Check the visible faces from generated tiles with page and cell clips."""
 
 import pymupdf as fitz
 import pytest
@@ -39,6 +39,77 @@ def inside(point, polygon):
     )
 
 
+@pytest.mark.parametrize(
+    "triangle",
+    [b"17 12 m 85 12 l 17 62 l h f", b"17 12 m 17 62 l 85 12 l f*"],
+)
+def test_triangular_hatch_keeps_exact_cut_cells_and_gaps(triangle):
+    with tiled_page(b"0 g 0 0 4 8 re f") as doc:
+        page = doc[0]
+        doc.update_stream(page.get_contents()[0], b"/Pattern cs /Cell scn " + triangle)
+        layers, consumed, issues = pattern_layers(page)
+        assert not issues
+        assert consumed == {0}
+        [(order, color, faces)] = layers
+        assert (order, color) == (0, (0, 0, 0))
+
+    # Integrate the height below the diagonal over each 4 x 8 ink rectangle
+    # in PDF coordinates. Its positive part is a triangle with slope -25/34.
+    def wedge(x, y):
+        return max(0, 25 * (85 - x) - 34 * (y - 12)) ** 2 / (2 * 25 * 34)
+
+    expected = {}
+    for x in range(23, 85, 10):
+        for y in range(12, 62, 10):
+            area = wedge(x, y) - wedge(x + 4, y) - wedge(x, y + 8) + wedge(x + 4, y + 8)
+            if area > 0:
+                expected[x, y] = area
+    assert len(faces) == len(expected) == 20
+    for face in faces:
+        assert len(set(face)) == len(face) >= 3
+        points = [(x, 80 - y) for x, y in face]
+        left = min(x for x, y in points)
+        bottom = min(y for x, y in points)
+        for x, y in points:
+            assert x <= left + 4 and y <= bottom + 8
+            assert 25 * (85 - x) >= 34 * (y - 12) - 1e-10
+        twice_area = sum(
+            x * v - y * u
+            for (x, y), (u, v) in zip(points, points[1:] + points[:1], strict=True)
+        )
+        assert abs(twice_area) / 2 == pytest.approx(expected.pop((left, bottom)), abs=1e-10)
+
+
+def test_nested_triangles_exclude_cells_touching_only_at_a_corner():
+    with tiled_page(b"0 g 0 0 4 8 re f") as doc:
+        page = doc[0]
+        doc.update_stream(
+            page.get_contents()[0],
+            b"23 12 m 63 12 l 23 52 l h W n "
+            b"/Pattern cs /Cell scn 23 12 m 63 12 l 63 52 l h f",
+        )
+        layers, consumed, issues = pattern_layers(page)
+        assert not issues and consumed == {0}
+        [(_, _, faces)] = layers
+        assert sorted(map(len, faces)) == [3, 3, 4, 4, 5, 5]
+        for face in faces:
+            assert len(set(face)) == len(face)
+            assert all(68 - y <= min(x - 23, 63 - x) for x, y in face)
+
+
+def test_crossing_pattern_clip_is_reported_without_filling_its_bounds():
+    with tiled_page(b"0 g 0 0 4 8 re f") as doc:
+        page = doc[0]
+        doc.update_stream(
+            page.get_contents()[0],
+            b"/Pattern cs /Cell scn 17 12 m 85 62 l 17 62 l 85 12 l h f",
+        )
+        layers, consumed, issues = pattern_layers(page)
+        assert not layers
+        assert consumed == {0}
+        assert issues[0]["source_draw_order"] == 0
+
+
 @pytest.mark.parametrize("matrix", ["1 0 0 1 3 2", "0 1 -1 0 4 3"])
 @pytest.mark.parametrize(
     "art",
@@ -46,6 +117,9 @@ def inside(point, polygon):
         b"1 0 0 rg 0 0 8 8 re f 0 0 0 RG 1 w -2 3 m 10 3 l S",
         # The cell clip follows the pattern. Q restores the full cell for black.
         b"q 1 0 3 8 re W n 1 0 0 rg 0 0 8 8 re f Q 0 g 6 1 1 5 re f",
+        # A diagonal cut repeated with the cell, inside a rectangular clip.
+        b"q 1 0 6 8 re W n 0 0 m 8 0 l 0 8 l h W n "
+        b"1 0 0 rg 0 0 8 8 re f Q 0 g 6 1 1 5 re f",
         # Intersect two cell-local clips, one with an even-odd hole.
         b"q 0 0 6 8 re W n 1 1 7 6 re 2 3 2 3 re W* n "
         b"1 0 0 rg 0 0 8 8 re f Q 0 g 6 1 1 5 re f",
@@ -60,12 +134,13 @@ def test_cell_phase_gaps_and_reentrant_clip_match_pdf_renderer(matrix, art):
         pix = page.get_pixmap(matrix=fitz.Matrix(4, 4))
         for x in range(10, 94, 2):
             for y in range(11, 76, 2):
-                point = (x + 0.25, y + 0.25)
+                # Sample pixel centers off both diagonals in either orientation.
+                point = (x + 0.125, y + 0.625)
                 color = (1.0, 1.0, 1.0)
                 for _, ink, faces in layers:
                     if any(inside(point, face) for face in faces):
                         color = ink
-                assert pix.pixel(x * 4 + 1, y * 4 + 1) == pytest.approx(
+                assert pix.pixel(x * 4, y * 4 + 2) == pytest.approx(
                     [255 * c for c in color], abs=2
                 )
 
