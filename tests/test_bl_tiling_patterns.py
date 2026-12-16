@@ -40,10 +40,19 @@ def inside(point, polygon):
 
 
 @pytest.mark.parametrize("matrix", ["1 0 0 1 3 2", "0 1 -1 0 4 3"])
-def test_cell_phase_gaps_and_reentrant_clip_match_pdf_renderer(matrix):
-    with tiled_page(
-        b"1 0 0 rg 0 0 8 8 re f 0 0 0 RG 1 w -2 3 m 10 3 l S", matrix
-    ) as doc:
+@pytest.mark.parametrize(
+    "art",
+    [
+        b"1 0 0 rg 0 0 8 8 re f 0 0 0 RG 1 w -2 3 m 10 3 l S",
+        # The cell clip follows the pattern. Q restores the full cell for black.
+        b"q 1 0 3 8 re W n 1 0 0 rg 0 0 8 8 re f Q 0 g 6 1 1 5 re f",
+        # Intersect two cell-local clips, one with an even-odd hole.
+        b"q 0 0 6 8 re W n 1 1 7 6 re 2 3 2 3 re W* n "
+        b"1 0 0 rg 0 0 8 8 re f Q 0 g 6 1 1 5 re f",
+    ],
+)
+def test_cell_phase_gaps_and_reentrant_clip_match_pdf_renderer(matrix, art):
+    with tiled_page(art, matrix) as doc:
         page = doc[0]
         layers, consumed, issues = pattern_layers(page)
         assert not issues

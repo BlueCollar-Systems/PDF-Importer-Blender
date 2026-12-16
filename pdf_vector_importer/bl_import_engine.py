@@ -4855,7 +4855,8 @@ def iter_import_pdf(
             page_glyph_code_issues = core_glyph_code_issues(page)
 
             tile_layers = []
-            if import_mode != "raster" and import_cfg.make_faces:
+            tile_meshes = 0
+            if import_mode != "raster":
                 from .bl_tiling_patterns import pattern_layers
                 try:
                     tile_layers, cell_orders, tile_issues = pattern_layers(page)
@@ -5185,11 +5186,11 @@ def iter_import_pdf(
                     break
                 if tile_layers:
                     from .bl_tiling_patterns import build_patterns
-                    mesh_count, issues = build_patterns(
+                    tile_meshes, issues = build_patterns(
                         page, page_data, tile_layers, page_col, page_builder_config,
                         import_cfg.user_scale, import_cfg.flip_y,
                     )
-                    page_stats["meshes"] += mesh_count
+                    page_stats["meshes"] += tile_meshes
                     page_stats["geometry_delivery_issues"].extend(issues)
                 if prepared_round_strokes and not page_stats.get('model3d_solids'):
                     from .bl_round_strokes import apply_round_strokes
@@ -5402,6 +5403,9 @@ def iter_import_pdf(
                         embedded_image_failed = True
                     if (
                         not embedded_image_failed
+                        # A successful pattern mesh is real vector content even
+                        # after its template has been removed from primitives.
+                        and not tile_meshes
                         and import_cfg.raster_fallback
                         and not placements
                         and (not page_data.primitives or _looks_like_page_frame_only(page_data))
@@ -5630,7 +5634,7 @@ def iter_import_pdf(
 
             # 9k. Accumulate stats
             total_stats["pages_imported"] += 1
-            total_stats["primitives"] += len(page_data.primitives)
+            total_stats["primitives"] += len(page_data.primitives) + tile_meshes
             total_stats["text_items"] += text_count
             total_stats["curves"] += page_stats.get("curves", 0)
             total_stats["meshes"] += page_stats.get("meshes", 0)

@@ -624,7 +624,7 @@ def _import(monkeypatch, tmp_path: Path, pages, *, config=None, expect_incomplet
 
     def fake_build_page(data, collection, builder_config, **_kwargs):
         run.vector_styles[data.page_number] = builder_config["visual_style"]
-        return {}
+        return {"meshes": 0, "geometry_delivery_issues": []}
 
     def fake_build_all_text(items, _collection, page_number, **kwargs):
         if items:  # the builder also runs for a page without text; nothing is styled then
@@ -972,3 +972,17 @@ def test_faint_pdf_marks_are_not_discarded_as_white_paper(tmp_path, sample):
             paper_for_source_colors=False, delivered_text_bboxes=0,
         )
         assert decision["plane"] == "kept"
+
+@pytest.mark.parametrize("make_faces", [False, True])
+@pytest.mark.parametrize("delivered", [0, 2])
+def test_pattern_only_page_needs_an_image_only_when_no_mesh_survives(
+    monkeypatch, tmp_path, delivered, make_faces
+):
+    from pdf_vector_importer import bl_tiling_patterns as tiling
+
+    monkeypatch.setattr(tiling, "pattern_layers", lambda page: ([object()], {0}, []))
+    monkeypatch.setattr(tiling, "build_patterns", lambda *args: (delivered, []))
+    run = _import(monkeypatch, tmp_path, [_page_spec(nontext_ink=True)], config={"make_faces": make_faces})
+    assert run.stats["meshes"] == delivered
+    assert run.stats["images"] == (0 if delivered else 1)
+    assert len(run.renders) == (0 if delivered else 1)
