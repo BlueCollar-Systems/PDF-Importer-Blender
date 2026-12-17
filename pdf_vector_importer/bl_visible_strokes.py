@@ -441,13 +441,18 @@ def _clip_boxes(row):
     if any(item[0] not in ("re", "qu", "l") for item in row["items"]):
         raise ValueError("curved clip boundary")
     contours, curved = _contours(row["items"])
-    if curved or len(contours) != 1:
+    # Rectangle orientation can be lost in get_drawings. Even-odd paths
+    # depend only on crossing parity, so their holes are still unambiguous.
+    if curved or not contours or (len(contours) > 1 and not row.get("even_odd")):
         raise ValueError("complex pattern clip")
-    points = contours[0]
-    edges = list(zip(points, points[1:] + points[:1], strict=True))
+    edges = [
+        edge
+        for points in contours
+        for edge in zip(points, points[1:] + points[:1], strict=True)
+    ]
     if len(edges) > 512 or any(x != u and y != v for (x, y), (u, v) in edges):
         raise ValueError("non-rectilinear pattern clip")
-    levels = sorted({y for _, y in points})
+    levels = sorted({point[1] for point, _ in edges})
     boxes = []
     for top, bottom in zip(levels, levels[1:], strict=False):
         middle = (top + bottom) / 2

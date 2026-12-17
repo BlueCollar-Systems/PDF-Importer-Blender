@@ -5,7 +5,15 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .pdfcadcore.drawing_clips import _clip_contour, _contours
+from .pdfcadcore.drawing_clips import (
+    _clip_contour,
+    _contours,
+    _convex_clip_sign,
+    _cut_exact_convex_loop,
+    _exact_clip_area,
+    _exact_clip_point,
+    _exact_linear_loop,
+)
 from .bl_visible_strokes import _bounds, _clip_boxes, _intersection, _overlap
 
 
@@ -18,6 +26,7 @@ class _Tile:
     dy: float
     matrix: object
     unsupported: bool
+    page_depth: int
     stop: int = 0
 
 
@@ -51,8 +60,6 @@ def _spans(page, fitz):
 
         def clip_path(self, *args):
             self.clips.append(True)
-            if self.stack:
-                self.stack[-1].unsupported = True
 
         def unsupported_clip(self, *args):
             self.clips.append(False)
@@ -93,6 +100,7 @@ def _spans(page, fitz):
                     dy,
                     transform,
                     bool(self.stack or self.groups or not all(self.clips)),
+                    len(self.clips),
                 )
             )
             return 0
@@ -235,7 +243,55 @@ def _corners(box):
     return [(l, t), (r, t), (r, b), (l, b)]
 
 
-def _expand(span, rows, scopes, sheet):
+def _clip_windows(boxes, scopes):
+    """Keep disjoint rectangular windows and the exact sloping cuts within them."""
+    cuts = []
+    edges = 0
+    for scope in scopes:
+        if scope["type"] != "clip":
+            raise ValueError("pattern in compositing group")
+        try:
+            strips = _clip_boxes(scope)
+        except ValueError as exc:
+            # A single convex path can trim a cell without splitting its face
+            # or adding seams to wire output. Never substitute its bounding box.
+            if any(item[0] not in ("l", "qu") for item in scope["items"]):
+                raise
+            loop = _exact_linear_loop(scope["items"], clip=True)
+            edges += len(loop)
+            if edges * edges > 100_000:
+                raise ValueError("pattern clip exceeds intersection budget") from exc
+            cuts.append((loop, _convex_clip_sign(loop)))
+            strips = [tuple(map(float, _bounds(loop)))]
+        if len(boxes) * len(strips) > 100_000:
+            raise ValueError("pattern clip exceeds intersection budget")
+        boxes = [
+            _intersection(a, b) for b in strips for a in boxes if _overlap(a, b)
+        ]
+    return boxes, cuts
+
+
+def _clip_face(points, window, cuts):
+    face = _clip_contour(points, window)
+    if not face or not cuts:
+        return face
+    exact = [_exact_clip_point(p) for p in face]
+    for loop, sign in cuts:
+        exact = _cut_exact_convex_loop(exact, loop, sign)
+        if len(exact) < 3:
+            return []
+    if not _exact_clip_area(exact):
+        return []
+    return [(float(x), float(y)) for x, y in exact]
+
+
+def _clip_work(polygons, cuts):
+    # Each supporting edge can add at most one vertex to a convex face.
+    edges = sum(len(loop) for loop, _ in cuts)
+    return sum((len(p) + edges) * (1 + edges) for p in polygons)
+
+
+def _expand(span, rows, ancestry, sheet):
     area, view, dx, dy, matrix = span.area, span.view, span.dx, span.dy, span.matrix
     if (
         span.unsupported
@@ -247,16 +303,10 @@ def _expand(span, rows, scopes, sheet):
         raise ValueError("unsupported tile transform, pen or compositing scope")
     inverse = ~matrix
     cell = tuple(view)
-    boxes = [sheet]
-    for scope in scopes:
-        if scope["type"] != "clip":
-            raise ValueError("pattern in compositing group")
-        boxes = [
-            _intersection(a, b)
-            for b in _clip_boxes(scope)
-            for a in boxes
-            if _overlap(a, b)
-        ]
+    scopes = ancestry.get(span.start, ())[: span.page_depth]
+    if len(scopes) != span.page_depth:
+        raise ValueError("unverified outer pattern clip")
+    boxes, page_cuts = _clip_windows([sheet], scopes)
     if not rows or sum(len(row["type"]) for row in rows) != span.stop - span.start:
         raise ValueError("non-vector pattern cell")
     sx, sy = abs(dx), abs(dy)
@@ -265,12 +315,32 @@ def _expand(span, rows, scopes, sheet):
     layers = []
     work = 0
     for row in rows:
-        if row["level"] != len(scopes) or row.get("layer"):
-            raise ValueError("nested cell clip or layer")
-        pieces = [
-            _clip_contour(_transform(p, inverse), cell) for p in _cell_polygons(row)
-        ]
+        stack = ancestry[row["seqno"]]
+        if (
+            row["level"] != len(stack)
+            or stack[: span.page_depth] != scopes
+            or row.get("layer")
+        ):
+            raise ValueError("unverified pattern clip or layer")
+        polygons = _cell_polygons(row)
+        # Inner clips are in the same coordinates as the first copy of
+        # the paint. Cut there before moving either into the repeat grid.
+        local = stack[span.page_depth :]
+        if local:
+            template = _bounds(_transform(_corners(cell), matrix))
+            windows, cell_cuts = _clip_windows([template], local)
+            work += len(windows) * _clip_work(polygons, cell_cuts)
+            if work > 1_000_000:
+                raise ValueError("pattern expansion exceeds vertex budget")
+            polygons = [
+                cut
+                for p in polygons
+                for window in windows
+                if (cut := _clip_face(p, window, cell_cuts))
+            ]
+        pieces = [_clip_contour(_transform(p, inverse), cell) for p in polygons]
         pieces = [(p, _bounds(p)) for p in pieces if p]
+        cell_work = _clip_work((p for p, _ in pieces), page_cuts)
         faces = []
         for clip in boxes:
             bounds = _bounds(_transform(_corners(clip), inverse))
@@ -285,7 +355,7 @@ def _expand(span, rows, scopes, sheet):
                 math.floor((box[1] - cell[3]) / sy) + 1,
                 math.ceil((box[3] - cell[1]) / sy),
             )
-            work += len(xs) * len(ys) * sum(len(p) for p, _ in pieces)
+            work += len(xs) * len(ys) * cell_work
             if work > 1_000_000:
                 raise ValueError("pattern expansion exceeds vertex budget")
             for i in xs:
@@ -299,7 +369,7 @@ def _expand(span, rows, scopes, sheet):
                                 painted = _transform(
                                     [(x + tx, y + ty) for x, y in cut], matrix
                                 )
-                                clipped = _clip_contour(painted, clip)
+                                clipped = _clip_face(painted, clip, page_cuts)
                                 if clipped:
                                     faces.append(clipped)
         if faces:
@@ -351,7 +421,7 @@ def pattern_layers(page):
         consumed.update(orders)
         try:
             cell_rows = [paints[s] for s in orders if s in paints]
-            layers.extend(_expand(span, cell_rows, ancestry.get(start, ()), sheet))
+            layers.extend(_expand(span, cell_rows, ancestry, sheet))
         except (ArithmeticError, ValueError) as exc:
             issues.append(
                 dict(
@@ -365,7 +435,7 @@ def pattern_layers(page):
 
 
 def build_patterns(page, page_data, layers, collection, config, scale, flip_y):
-    """Batch one paint into one native mesh while retaining individual editable faces."""
+    """Batch one paint into a native mesh of filled or outline-only repeats."""
     import bpy
     from .bl_geometry_builder import _get_or_create_material
     from .pdfcadcore.primitive_extractor import (
@@ -393,8 +463,12 @@ def build_patterns(page, page_data, layers, collection, config, scale, flip_y):
         mesh = bpy.data.meshes.new(f"PDF_Pattern_{order}")
         obj = None
         try:
+            filled = config.get("make_faces", True)
+            edges = [] if filled else [
+                (ring[i-1], vertex) for ring in indices for i, vertex in enumerate(ring)
+            ]
             mesh.from_pydata(
-                [(x * 0.001, y * 0.001, z) for x, y in points], [], indices
+                [(x * 0.001, y * 0.001, z) for x, y in points], edges, indices if filled else []
             )
             mesh.update()
             mesh.materials.append(
@@ -405,6 +479,9 @@ def build_patterns(page, page_data, layers, collection, config, scale, flip_y):
             )
             collection.objects.link(obj)
             obj["pdf_tiling_pattern_order"] = order
+            if not filled:
+                count += 1
+                continue
             config.setdefault("_source_fill_objects", []).append(
                 dict(
                     object=obj,
